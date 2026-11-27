@@ -14,6 +14,7 @@ from stumble.engine import SearchEngine
 
 _STRATA = ("verbatim", "paraphrase", "colloquial", "impossible")
 _ALL_QUESTIONS_LABEL = "All questions"
+_ANSWERABLE_LABEL = "answerable"
 
 
 @dataclass(frozen=True)
@@ -89,17 +90,30 @@ def calculate_metrics(
     return summaries
 
 
-def render_report(summaries: dict[str, MetricSummary]) -> str:
+def render_report(
+    summaries: dict[str, MetricSummary],
+    question_counts: dict[str, int] | None = None,
+) -> str:
     """Render benchmark metric summaries as a Markdown table."""
-    labels = (_ALL_QUESTIONS_LABEL, *_STRATA)
-    lines = [
-        "| Stratum | accuracy@1 | accuracy@3 | MRR | recall@3 |",
-        "| --- | ---: | ---: | ---: | ---: |",
-    ]
+    labels = (
+        (_ANSWERABLE_LABEL, *_STRATA)
+        if question_counts is not None
+        else (_ALL_QUESTIONS_LABEL, *_STRATA)
+    )
+    lines = ["| Stratum |"]
+    if question_counts is not None:
+        lines[0] += " questions |"
+    lines[0] += " accuracy@1 | accuracy@3 | MRR | recall@3 |"
+    count_separator = " ---: |" if question_counts is not None else ""
+    lines.append(f"| --- |{count_separator} ---: | ---: | ---: | ---: |")
     for label in labels:
-        summary = summaries[label]
+        summary_label = _ALL_QUESTIONS_LABEL if label == _ANSWERABLE_LABEL else label
+        summary = summaries[summary_label]
+        line = f"| {label} |"
+        if question_counts is not None:
+            line += f" {question_counts[label]} |"
         lines.append(
-            f"| {label} | {summary.accuracy_at_1:.3f} | "
+            f"{line} {summary.accuracy_at_1:.3f} | "
             f"{summary.accuracy_at_3:.3f} | {summary.mrr:.3f} | "
             f"{summary.recall_at_3:.3f} |"
         )
@@ -130,6 +144,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=3,
         help="minimum number of ranked results to evaluate per question",
     )
+    parser.add_argument(
+        "--no-synonyms",
+        action="store_true",
+        help="disable synonym expansion for this benchmark run",
+    )
     arguments = parser.parse_args(argv)
     if arguments.top_k < 1:
         parser.error("--top-k must be at least 1")
@@ -139,9 +158,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         questions, corpus_name = _read_question_file(question_path)
         corpus_path = _resolve_corpus_path(arguments.corpus, corpus_name, question_path)
         documents = load_documents(corpus_path)
-        engine = SearchEngine(documents, strategy=arguments.strategy)
+        engine = SearchEngine(
+            documents,
+            strategy=arguments.strategy,
+            use_synonyms=not arguments.no_synonyms,
+        )
         summaries = calculate_metrics(questions, engine, arguments.top_k)
-        report = render_report(summaries)
+        question_counts = {
+            _ANSWERABLE_LABEL: len(questions),
+            **{
+                stratum: sum(question.stratum == stratum for question in questions)
+                for stratum in _STRATA
+            },
+        }
+        report = render_report(summaries, question_counts)
         Path("results.md").write_text(report, encoding="utf-8")
     except (OSError, TypeError, ValueError) as error:
         parser.error(str(error))

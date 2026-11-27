@@ -27,7 +27,12 @@ class Result:
 class SearchEngine:
     """Build an inverted index and rank documents for text queries."""
 
-    def __init__(self, corpus: Iterable[Document], strategy: str = "overlap") -> None:
+    def __init__(
+        self,
+        corpus: Iterable[Document],
+        strategy: str = "overlap",
+        use_synonyms: bool = True,
+    ) -> None:
         """Initialize the index for a non-empty corpus and ranking strategy."""
         if strategy not in _STRATEGIES:
             choices = ", ".join(sorted(_STRATEGIES))
@@ -42,7 +47,11 @@ class SearchEngine:
                 raise TypeError("Search corpus entries must be Document instances")
 
         self._strategy = strategy
-        self._synonyms = self._load_synonyms(Path.cwd() / "data" / "synonyms.json")
+        self._synonyms = (
+            self._load_synonyms(Path.cwd() / "data" / "synonyms.json")
+            if use_synonyms
+            else {}
+        )
         self._index: dict[str, dict[str, int]] = defaultdict(dict)
         self._doc_lengths: dict[str, int] = {}
 

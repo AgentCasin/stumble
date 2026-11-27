@@ -6,6 +6,7 @@ from scripts.run_benchmark import (
     MetricSummary,
     calculate_metrics,
     load_questions,
+    main,
     render_report,
 )
 from stumble.engine import Result
@@ -125,3 +126,60 @@ def test_load_questions_accepts_utf8_bom(tmp_path: Path) -> None:
     )
 
     assert load_questions(questions_path)[0].expected_file == "route.md"
+
+
+def test_no_synonyms_flag_changes_benchmark_ranking(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Disable a present synonym file through the benchmark CLI."""
+    data_directory = tmp_path / "data"
+    corpus_directory = tmp_path / "corpus"
+    data_directory.mkdir()
+    corpus_directory.mkdir()
+    (data_directory / "synonyms.json").write_text(
+        json.dumps({"route": ["path", "way"]}), encoding="utf-8"
+    )
+    (corpus_directory / "a_route.md").write_text("route", encoding="utf-8")
+    (corpus_directory / "z_path.md").write_text("path", encoding="utf-8")
+    questions_path = tmp_path / "questions.json"
+    questions_path.write_text(
+        json.dumps(
+            {
+                "questions": [
+                    {
+                        "query": "path",
+                        "stratum": "verbatim",
+                        "expected_file": "z_path.md",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+
+    assert (
+        main(["--corpus", str(corpus_directory), "--questions", str(questions_path)])
+        == 0
+    )
+    with_synonyms_report = (tmp_path / "results.md").read_text(encoding="utf-8")
+
+    assert (
+        main(
+            [
+                "--corpus",
+                str(corpus_directory),
+                "--questions",
+                str(questions_path),
+                "--no-synonyms",
+            ]
+        )
+        == 0
+    )
+    without_synonyms_report = (tmp_path / "results.md").read_text(encoding="utf-8")
+
+    assert "| answerable | 1 | 0.000 |" in with_synonyms_report
+    assert "| answerable | 1 | 1.000 |" in without_synonyms_report
+    assert "| verbatim | 1 |" in without_synonyms_report
+    for stratum in ("paraphrase", "colloquial", "impossible"):
+        assert f"| {stratum} | 0 |" in without_synonyms_report
