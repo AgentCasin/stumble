@@ -11,7 +11,7 @@ def main() -> None:
     parser.add_argument("query")
     parser.add_argument("--path", default=".", help="folder of .txt/.md documents")
     parser.add_argument(
-        "--strategy", default="overlap", choices=["overlap", "bm25", "tfidf"]
+        "--strategy", default="bm25", choices=["overlap", "bm25", "tfidf"]
     )
     parser.add_argument("--top-k", type=int, default=3)
     parser.add_argument("--show-snippets", action="store_true")

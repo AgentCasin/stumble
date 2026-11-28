@@ -9,7 +9,7 @@ You have thousands of notes. You remember _roughly_ what they said, not what you
 **Prerequisites**
 
 - Python 3.14 or higher
--  [![](https://www.google.com/s2/favicons?domain=docs.astral.sh&sz=16) uv](https://docs.astral.sh/uv/) installed on your system
+- [![](https://www.google.com/s2/favicons?domain=docs.astral.sh&sz=16) uv](https://docs.astral.sh/uv/) installed on your system
 
 **Steps**
 
@@ -36,6 +36,33 @@ For development (tests, linting):
 ```bash
 uv sync            # creates the virtual environment
 uv run pytest -v   # run the test suite
+```
+## Usage
+
+**Search a folder of notes:**
+
+```bash
+stumble "which restaurant has a relaxed atmosphere" --path ~/Documents
+```
+
+```txt
+0.831  dining/bistro-notes.md
+0.412  reviews/cafe-diary.txt
+0.117  todo/weekend.md
+```
+
+**Common use cases:**
+
+```bash
+# Pick a ranking strategy
+stumble "pasta recipe" --path ~/Recipes --strategy tfidf
+stumble "quorum write failure" --path ~/work-notes --strategy bm25   # default
+
+# Show more results
+stumble "eigenvalues" --path ~/lectures --top-k 10
+
+# Search a small demo corpus included in the repo
+stumble "best route search" --path data/sample
 ```
 
 ## Features
