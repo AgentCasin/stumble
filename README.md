@@ -1,0 +1,50 @@
+# stumble
+
+**Fast, private, local document search for your `.txt` and `.md` notes.**
+
+You have thousands of notes. You remember _roughly_ what they said, not what you named the file. `stumble` finds them from your terminal — nothing is uploaded, nothing is tracked, and nothing leaves your machine. It's built for people who keep notes in plain text or Markdown (students, researchers, tinkerers) and want search they can read, trust, and measure.
+
+## Installation
+
+**Prerequisites**
+
+- Python 3.14 or higher
+-  [![](https://www.google.com/s2/favicons?domain=docs.astral.sh&sz=16) uv](https://docs.astral.sh/uv/) installed on your system
+
+**Steps**
+
+```bash
+# 1. Clone the repository
+git clone https://github.com/AgentCasin/stumble
+cd stumble
+
+# 2. Install as a local command (editable: always runs your latest code)
+uv tool install --editable .
+
+# 3. Verify
+stumble --help
+```
+
+Prefer not to install it globally? Run it directly from the repo instead:
+
+```bash
+uv run stumble --help
+```
+
+For development (tests, linting):
+
+```bash
+uv sync            # creates the virtual environment
+uv run pytest -v   # run the test suite
+```
+
+## Features
+
+- 🔍 **Three ranking strategies** — `overlap` (keyword counting), `bm25` (length-normalized, the default), `tfidf` (classic term weighting); selectable per run, identical interface
+- 🔒 **Private by construction** — no network calls, no telemetry, no background processes; index lives in memory, files never move
+- 🧩 **Zero runtime dependencies** — pure standard library; install once, read the whole source in an afternoon
+- 📝 **Practical document handling** — `.txt` and `.md` recursively; reads UTF-8, UTF-16 and Windows-legacy encodings; skips binary junk instead of crashing; ignores tool folders (`.git`, `.venv`, …)
+
+## 📄 License
+
+Distributed under the BSD-3-Clause license. See `LICENSE` for more information.
