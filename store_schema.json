@@ -1,0 +1,47 @@
+{
+  "store_type": "in-memory index (SearchEngine)",
+  "entities": {
+    "Document": {
+      "fields": [
+        {
+          "name": "filename",
+          "type": "str",
+          "required": true,
+          "description": "Relative path identifying the source document in the corpus."
+        },
+        {
+          "name": "text",
+          "type": "str",
+          "required": true,
+          "description": "Original textual content of the document."
+        }
+      ]
+    },
+    "SearchIndex": {
+      "name": "SearchIndex",
+      "description": "In-memory inverted index mapping each normalized term to document filenames and their term frequencies.",
+      "type": "dict[str, dict[str, int]]",
+      "key_type": "str (normalized term)",
+      "value_type": "dict[str, int] (filename to term frequency)"
+    }
+  },
+  "field_descriptions": {
+    "filename": "Relative path identifying the source document in the corpus.",
+    "text": "Original textual content of the document."
+  },
+  "sample_rows": [
+    {
+      "filename": "lecture3_pathfinding.md",
+      "text_preview": "# Lecture 3: Pathfinding and Search Algorithms ## Overview This lecture covers how AI agents find paths through an environment. We compare blind search with informed (heuristic) search. ## Breadth-..."
+    },
+    {
+      "filename": "lecture5_minimax.txt",
+      "text_preview": "Lecture 5: Game Trees and Minimax ================================= Adversarial search: making decisions when an opponent is working against you. Chess, checkers, and tic-tac-toe are all two-player..."
+    },
+    {
+      "filename": "lecture7_knowledge.txt",
+      "text_preview": "Lecture 7: Knowledge Representation =================================== How do we store what a program \"knows\" so it can reason with it? Fact-based Representation ------------------------- The simp..."
+    }
+  ],
+  "total_document_count": 3
+}
