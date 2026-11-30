@@ -1,4 +1,5 @@
 # Data folder / Scripts
+test_log.csv
 docs/
 raw_data/
 *.ps1
