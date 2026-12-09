@@ -108,7 +108,7 @@ def test_load_documents_uses_relative_paths_to_avoid_collisions(
         (directory / "readme.md").write_text(text, encoding="utf-8")
 
     documents = load_documents(tmp_path)
-    results = SearchEngine(documents, use_synonyms=False).search("shared")
+    results = SearchEngine(documents).search("shared")
 
     assert [(document.filename, document.text) for document in documents] == [
         ("left/readme.md", "shared left"),

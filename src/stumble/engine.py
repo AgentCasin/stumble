@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -12,6 +13,8 @@ from pathlib import Path
 from stumble.cleaner import Document, clean
 
 _STRATEGIES = frozenset({"overlap", "bm25", "tfidf"})
+_EMBEDDINGS_FORMAT = "embeddings-v1"
+_EMBEDDINGS_SCALE = 127
 _BM25_K1 = 1.5
 _BM25_B = 0.75
 
@@ -22,6 +25,7 @@ class Result:
 
     filename: str
     score: float
+    coverage: str | None = None
 
 
 class SearchEngine:
@@ -31,11 +35,22 @@ class SearchEngine:
         self,
         corpus: Iterable[Document],
         strategy: str = "overlap",
-        use_synonyms: bool = True,
+        expand_synonyms: bool = False,
     ) -> None:
         """Initialize the index for a non-empty corpus and ranking strategy."""
-        if strategy not in _STRATEGIES:
-            choices = ", ".join(sorted(_STRATEGIES))
+        embeddings_path = Path.cwd() / "data" / "embeddings.json"
+        embedding_available = embeddings_path.is_file()
+        available_strategies = _STRATEGIES | (
+            frozenset({"embedding"}) if embedding_available else frozenset()
+        )
+        if strategy not in available_strategies:
+            if strategy == "embedding" and not embedding_available:
+                raise ValueError(
+                    "Unknown search strategy 'embedding': embeddings file is missing "
+                    "(data/embeddings.json); run scripts/build_embeddings.py "
+                    "to create it"
+                )
+            choices = ", ".join(sorted(available_strategies))
             raise ValueError(f"Unknown search strategy {strategy!r}; choose {choices}")
 
         documents = tuple(corpus)
@@ -47,16 +62,29 @@ class SearchEngine:
                 raise TypeError("Search corpus entries must be Document instances")
 
         self._strategy = strategy
+        self.query_coverage: str | None = None
+        self._expand_synonyms_enabled = expand_synonyms and strategy != "embedding"
         self._synonyms = (
             self._load_synonyms(Path.cwd() / "data" / "synonyms.json")
-            if use_synonyms
+            if self._expand_synonyms_enabled
             else {}
         )
+        self._embeddings: dict[str, tuple[float, ...]] = {}
+        self._embedding_dim: int | None = None
+        self._document_vectors: dict[str, tuple[tuple[float, ...], ...]] = {}
+        self._document_oov_counts: dict[str, int] = {}
+        if strategy == "embedding":
+            self._embeddings, self._embedding_dim = self._load_embeddings(
+                embeddings_path
+            )
+            self._document_vectors = self._build_document_vectors(documents)
         self._index: dict[str, dict[str, int]] = defaultdict(dict)
         self._doc_lengths: dict[str, int] = {}
 
         for document in documents:
-            terms = self._expand_terms(clean(document.text))
+            terms = clean(document.text)
+            if self._expand_synonyms_enabled:
+                terms = self._expand_terms(terms)
             frequencies = Counter(terms)
             self._doc_lengths[document.filename] = len(terms)
             for term, frequency in frequencies.items():
@@ -72,7 +100,58 @@ class SearchEngine:
         if top_k == 0:
             return []
 
-        query_terms = set(self._expand_terms(clean(query)))
+        if self._strategy == "embedding":
+            known_terms, oov_count = self._resolve_embedding_terms(query)
+            known_count = len(known_terms)
+            term_count = known_count + oov_count
+            self.query_coverage = f"content coverage: {known_count}/{term_count}"
+            if known_count == 0:
+                return []
+
+            query_vector = self._average_vector(
+                known_terms,
+                idf=False,
+                document_count=self._document_count,
+                document_frequency=None,
+            )
+            if query_vector is None:
+                return []
+
+            raw_scores: dict[str, float] = {}
+            query_content_terms = set(clean(query))
+            for filename, passage_vectors in self._document_vectors.items():
+                if not any(
+                    filename in self._index.get(term, {})
+                    for term in query_content_terms
+                ):
+                    continue
+                similarity = max(
+                    self._cosine(query_vector, passage_vector)
+                    for passage_vector in passage_vectors
+                )
+                if similarity > 0:
+                    raw_scores[filename] = similarity
+            if not raw_scores:
+                return []
+
+            maximum = max(raw_scores.values())
+            if maximum <= 0:
+                return []
+            results = [
+                Result(
+                    filename,
+                    max(0.0, min(1.0, score / maximum)),
+                    self.query_coverage,
+                )
+                for filename, score in raw_scores.items()
+            ]
+            results.sort(key=lambda result: (-result.score, result.filename))
+            return results[:top_k]
+
+        normalized_query = clean(query)
+        if self._expand_synonyms_enabled:
+            normalized_query = self._expand_terms(normalized_query)
+        query_terms = set(normalized_query)
         if not query_terms:
             return []
 
@@ -138,10 +217,194 @@ class SearchEngine:
         return expanded
 
     @staticmethod
+    def _cosine(
+        left: tuple[float, ...],
+        right: tuple[float, ...],
+    ) -> float:
+        """Calculate cosine similarity between two equal-dimensional vectors."""
+        if not left or len(left) != len(right):
+            return 0.0
+        left_norm = math.sqrt(sum(value * value for value in left))
+        right_norm = math.sqrt(sum(value * value for value in right))
+        if left_norm == 0.0 or right_norm == 0.0:
+            return 0.0
+        dot = sum(a * b for a, b in zip(left, right))
+        return dot / (left_norm * right_norm)
+
+    def _average_vector(
+        self,
+        terms: Iterable[str],
+        *,
+        idf: bool,
+        document_count: int,
+        document_frequency: dict[str, int] | None,
+    ) -> tuple[float, ...] | None:
+        """Average known term vectors, optionally weighting them by IDF."""
+        if self._embedding_dim is None:
+            return None
+        weighted_sum = [0.0] * self._embedding_dim
+        weight_sum = 0.0
+        for term in terms:
+            vector = self._embeddings.get(term)
+            if vector is None:
+                continue
+            weight = 1.0
+            if idf and document_frequency is not None:
+                frequency = document_frequency.get(term, 0)
+                weight = 1.0 + math.log((document_count + 1.0) / (frequency + 1.0))
+            for index, value in enumerate(vector):
+                weighted_sum[index] += weight * value
+            weight_sum += weight
+        if weight_sum == 0.0:
+            return None
+        return tuple(value / weight_sum for value in weighted_sum)
+
+    def _resolve_embedding_terms(self, text: str) -> tuple[list[str], int]:
+        """Resolve cleaned content terms and count only unresolved content terms."""
+        resolved: list[str] = []
+        oov_count = 0
+        for term in clean(text):
+            if term not in self._embeddings:
+                oov_count += 1
+                continue
+            resolved.append(term)
+        return resolved, oov_count
+
+    def _build_document_vectors(
+        self,
+        documents: tuple[Document, ...],
+    ) -> dict[str, tuple[tuple[float, ...], ...]]:
+        """Build IDF-weighted vectors for each passage in every document."""
+        document_frequency: dict[str, int] = Counter()
+        document_passage_terms: dict[str, list[list[str]]] = {}
+        for document in documents:
+            passage_terms: list[list[str]] = []
+            all_terms: list[str] = []
+            for passage in self._split_passages(document.text):
+                terms, _ = self._resolve_embedding_terms(passage)
+                passage_terms.append(terms)
+                all_terms.extend(terms)
+            _, oov_count = self._resolve_embedding_terms(document.text)
+            self._document_oov_counts[document.filename] = oov_count
+            unique_known = sorted(set(all_terms))
+            document_passage_terms[document.filename] = passage_terms
+            for term in unique_known:
+                document_frequency[term] += 1
+
+        vectors: dict[str, tuple[tuple[float, ...], ...]] = {}
+        for document in documents:
+            passage_vectors: list[tuple[float, ...]] = []
+            for terms in document_passage_terms[document.filename]:
+                vector = self._average_vector(
+                    terms,
+                    idf=True,
+                    document_count=len(documents),
+                    document_frequency=document_frequency,
+                )
+                if vector is not None:
+                    passage_vectors.append(vector)
+            if passage_vectors:
+                vectors[document.filename] = tuple(passage_vectors)
+        return vectors
+
+    @staticmethod
+    def _split_passages(text: str) -> list[str]:
+        """Split on blank lines and merge short fragments deterministically."""
+        fragments = [
+            fragment.strip()
+            for fragment in re.split(r"\n[ \t\r]*\n", text)
+            if fragment.strip()
+        ]
+        passages: list[str] = []
+        leading_fragments: list[str] = []
+        for fragment in fragments:
+            if len(fragment.split()) < 30:
+                if passages:
+                    passages[-1] = f"{passages[-1]}\n\n{fragment}"
+                else:
+                    leading_fragments.append(fragment)
+                continue
+
+            if leading_fragments:
+                fragment = "\n\n".join((*leading_fragments, fragment))
+                leading_fragments.clear()
+            passages.append(fragment)
+
+        if leading_fragments:
+            passages.append("\n\n".join(leading_fragments))
+        return passages
+
+    @staticmethod
+    def _load_embeddings(
+        path: Path,
+    ) -> tuple[dict[str, tuple[float, ...]], int]:
+        """Load and validate embeddings-v1 data."""
+        if not path.is_file():
+            raise ValueError(
+                "Unknown search strategy 'embedding': embeddings file is missing "
+                "(data/embeddings.json); run scripts/build_embeddings.py "
+                "to create it"
+            )
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise ValueError(
+                f"Could not read embeddings file {path}: {error}"
+            ) from error
+        if not isinstance(data, dict):
+            raise TypeError("Embeddings file must contain a JSON object")
+        if data.get("format") != _EMBEDDINGS_FORMAT:
+            raise ValueError(
+                f"Unknown embeddings format version: {data.get('format')!r}"
+            )
+        dim = data.get("dim")
+        scale = data.get("scale")
+        terms = data.get("terms")
+        term_count = data.get("term_count")
+        if not isinstance(dim, int) or dim < 1:
+            raise ValueError("Embeddings dim must be a positive integer")
+        if scale != _EMBEDDINGS_SCALE:
+            raise ValueError(f"Embeddings scale must be {_EMBEDDINGS_SCALE}")
+        if not isinstance(terms, dict):
+            raise TypeError("Embeddings terms must be a JSON object")
+        if term_count != len(terms):
+            raise ValueError("Embeddings term_count does not match terms")
+
+        embeddings: dict[str, tuple[float, ...]] = {}
+        for term, vector in terms.items():
+            if (
+                not isinstance(term, str)
+                or not isinstance(vector, list)
+                or len(vector) != dim
+            ):
+                raise ValueError(
+                    "Embeddings entries must map terms to dim-sized integer lists"
+                )
+            if not all(
+                isinstance(byte, int)
+                and not isinstance(byte, bool)
+                and -127 <= byte <= 127
+                for byte in vector
+            ):
+                raise ValueError(
+                    f"Embedding vector for {term!r} has invalid int8 values"
+                )
+            normalized = clean(term)
+            if len(normalized) != 1:
+                continue
+            embeddings[normalized[0]] = tuple(
+                byte / _EMBEDDINGS_SCALE for byte in vector
+            )
+        return embeddings, dim
+
+    @staticmethod
     def _load_synonyms(path: Path) -> dict[str, frozenset[str]]:
         """Read and validate an optional JSON synonym mapping."""
         if not path.exists():
-            return {}
+            raise ValueError(
+                f"Synonym expansion requested, but synonyms file is missing "
+                f"({path}); run scripts/build_synonyms.py to create it"
+            )
 
         try:
             data = json.loads(path.read_text(encoding="utf-8"))

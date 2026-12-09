@@ -72,6 +72,10 @@ stumble "best route search" --path data/sample
 - 🧩 **Zero runtime dependencies** — pure standard library; install once, read the whole source in an afternoon
 - 📝 **Practical document handling** — `.txt` and `.md` recursively; reads UTF-8, UTF-16 and Windows-legacy encodings; skips binary junk instead of crashing; ignores tool folders (`.git`, `.venv`, …)
 
+## Credits
+
+This project uses [Open English Wordnet 2025](https://en-word.net/), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
 ## 📄 License
 
 Distributed under the BSD-3-Clause license. See `LICENSE` for more information.

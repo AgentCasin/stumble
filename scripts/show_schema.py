@@ -82,7 +82,7 @@ def main() -> None:
     documents = load_documents(PROJECT_ROOT / "data" / "sample")
     # ADJUST: SearchEngine has no public document-list attribute.
     # Sample rows therefore come from the loader input.
-    engine = SearchEngine(documents, use_synonyms=False)
+    engine = SearchEngine(documents)
     engine_type = type(engine).__name__
 
     type_hints = get_type_hints(Document)

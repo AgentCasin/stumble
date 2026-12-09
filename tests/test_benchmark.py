@@ -1,5 +1,9 @@
+import csv
+import hashlib
 import json
 from pathlib import Path
+
+import pytest
 
 from scripts.run_benchmark import (
     BenchmarkQuestion,
@@ -128,7 +132,54 @@ def test_load_questions_accepts_utf8_bom(tmp_path: Path) -> None:
     assert load_questions(questions_path)[0].expected_file == "route.md"
 
 
-def test_no_synonyms_flag_changes_benchmark_ranking(
+def test_sample_question_set_loads_with_versioned_strata() -> None:
+    """Load the committed, versioned sample question set."""
+    question_path = (
+        Path(__file__).parents[1] / "data" / "sample" / "test_questions.json"
+    )
+
+    questions = load_questions(question_path)
+
+    data = json.loads(question_path.read_text(encoding="utf-8"))
+    assert data["version"] == "benchmark-v1-sample"
+    assert len(questions) == len(data["questions"])
+    assert {question.stratum for question in questions} == {
+        "verbatim",
+        "paraphrase",
+        "colloquial",
+        "impossible",
+    }
+
+
+def test_missing_stratum_error_names_file_question_and_field(tmp_path: Path) -> None:
+    """Explain which question file and ID has a missing stratum."""
+    questions_path = tmp_path / "questions.json"
+    questions_path.write_text(
+        json.dumps(
+            {
+                "questions": [
+                    {
+                        "id": 29,
+                        "query": "find the route",
+                        "expected_file": "route.md",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError) as error:
+        load_questions(questions_path)
+
+    message = str(error.value)
+    assert str(questions_path) in message
+    assert "29" in message
+    assert "missing" in message
+    assert "stratum" in message
+
+
+def test_synonym_expansion_is_opt_in_and_changes_benchmark_ranking(
     tmp_path: Path, monkeypatch
 ) -> None:
     """Disable a present synonym file through the benchmark CLI."""
@@ -162,7 +213,7 @@ def test_no_synonyms_flag_changes_benchmark_ranking(
         main(["--corpus", str(corpus_directory), "--questions", str(questions_path)])
         == 0
     )
-    with_synonyms_report = (tmp_path / "results.md").read_text(encoding="utf-8")
+    without_expansion_report = (tmp_path / "results.md").read_text(encoding="utf-8")
 
     assert (
         main(
@@ -171,15 +222,182 @@ def test_no_synonyms_flag_changes_benchmark_ranking(
                 str(corpus_directory),
                 "--questions",
                 str(questions_path),
-                "--no-synonyms",
+                "--expand-synonyms",
             ]
         )
         == 0
     )
-    without_synonyms_report = (tmp_path / "results.md").read_text(encoding="utf-8")
+    with_expansion_report = (tmp_path / "results.md").read_text(encoding="utf-8")
 
-    assert "| answerable | 1 | 0.000 |" in with_synonyms_report
-    assert "| answerable | 1 | 1.000 |" in without_synonyms_report
-    assert "| verbatim | 1 |" in without_synonyms_report
+    assert (
+        "Configuration: expansion=off semantic=none strategy=overlap"
+        in without_expansion_report
+    )
+    assert (
+        "Configuration: expansion=on semantic=none strategy=overlap"
+        in with_expansion_report
+    )
+    assert "| answerable | 1 | 1.000 |" in without_expansion_report
+    assert "| answerable | 1 | 0.000 |" in with_expansion_report
+    assert "| verbatim | 1 |" in without_expansion_report
     for stratum in ("paraphrase", "colloquial", "impossible"):
-        assert f"| {stratum} | 0 |" in without_synonyms_report
+        assert f"| {stratum} | 0 |" in without_expansion_report
+
+
+def test_semantic_benchmark_passthrough_records_configuration(
+    tmp_path: Path, monkeypatch
+) -> None:
+    data_directory = tmp_path / "data"
+    corpus_directory = tmp_path / "corpus"
+    data_directory.mkdir()
+    corpus_directory.mkdir()
+    (data_directory / "embeddings.json").write_text(
+        json.dumps(
+            {
+                "format": "embeddings-v1",
+                "dim": 300,
+                "scale": 127,
+                "terms": {
+                    "route": [127] + [0] * 299,
+                    "path": [127] + [0] * 299,
+                },
+                "term_count": 2,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (corpus_directory / "route.md").write_text("route", encoding="utf-8")
+    questions_path = tmp_path / "questions.json"
+    questions_path.write_text(
+        json.dumps(
+            {
+                "questions": [
+                    {
+                        "query": "path",
+                        "stratum": "verbatim",
+                        "expected_file": "route.md",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+
+    assert (
+        main(
+            [
+                "--corpus",
+                str(corpus_directory),
+                "--questions",
+                str(questions_path),
+                "--semantic",
+                "glove",
+                "--expand-synonyms",
+            ]
+        )
+        == 0
+    )
+
+    report = (tmp_path / "results.md").read_text(encoding="utf-8")
+    assert (
+        "Configuration: expansion=ignored semantic=glove-300d strategy=embedding"
+        in report
+    )
+    assert "| Stratum | questions | accuracy@1 |" in report
+
+
+def test_run_writes_input_metadata_and_deterministic_detail_csv(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Record question-set identity and stable per-query evidence."""
+    corpus_directory = tmp_path / "corpus"
+    corpus_directory.mkdir()
+    (corpus_directory / "route.md").write_text(
+        "The route is short and clear.", encoding="utf-8"
+    )
+    (corpus_directory / "other.md").write_text(
+        "A route appears here.", encoding="utf-8"
+    )
+    questions_path = tmp_path / "questions.json"
+    questions_path.write_text(
+        json.dumps(
+            {
+                "version": "test-v1",
+                "questions": [
+                    {
+                        "id": 1,
+                        "query": "the route clear",
+                        "stratum": "verbatim",
+                        "expected_file": "route.md",
+                    },
+                    {
+                        "id": 2,
+                        "query": "find a teleport",
+                        "stratum": "impossible",
+                        "expected_file": None,
+                    },
+                    {
+                        "id": 3,
+                        "query": "route",
+                        "stratum": "paraphrase",
+                        "expected_file": "missing.md",
+                        "also_acceptable": ["route.md"],
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    arguments = ["--corpus", str(corpus_directory), "--questions", str(questions_path)]
+
+    assert main(arguments) == 0
+    first_report = (tmp_path / "results.md").read_bytes()
+    first_details = (tmp_path / "results_detail.csv").read_bytes()
+    assert main(arguments) == 0
+    second_report = (tmp_path / "results.md").read_bytes()
+    second_details = (tmp_path / "results_detail.csv").read_bytes()
+
+    report = first_report.decode("utf-8")
+    assert "Configuration: expansion=off semantic=none strategy=overlap" in report
+    assert "Question set: questions.json" in report
+    assert (
+        f"Question set SHA-256: {hashlib.sha256(questions_path.read_bytes()).hexdigest()}"
+        in report
+    )
+    assert "Strategy: overlap" in report
+    assert "Corpus documents: 2" in report
+    assert "Run date: " in report
+
+    rows = list(csv.DictReader(first_details.decode("utf-8").splitlines()))
+    assert len(rows) == 3
+    assert all(row["strategy"] == "overlap" for row in rows)
+    assert rows[0]["question_id"] == "1"
+    assert rows[0]["expected_rank"] == "1"
+    assert rows[0]["reciprocal_rank"] == "1.000000"
+    assert rows[0]["expected_score"] == "1.000000"
+    assert rows[0]["score_margin_to_next"] == "0.500000"
+    assert rows[0]["content_term_coverage"] == "2/2"
+    assert rows[0]["top1_filename"] == "route.md"
+    assert rows[1]["expected_rank"] == "n/a"
+    assert rows[1]["reciprocal_rank"] == "0.000000"
+    assert rows[1]["expected_score"] == "n/a"
+    assert rows[1]["stratum"] == "impossible"
+    assert rows[2]["expected_rank"] == "n/a"
+    assert rows[2]["reciprocal_rank"] == "0.000000"
+    assert all(row["stratum"] != "answerable" for row in rows)
+    for row in rows:
+        if row["reciprocal_rank"] == "n/a":
+            assert row["expected_rank"] == "n/a"
+            assert row["stratum"] == "impossible"
+        else:
+            reciprocal_rank = float(row["reciprocal_rank"])
+            if row["expected_rank"] == "n/a":
+                assert reciprocal_rank == 0
+            else:
+                assert row["reciprocal_rank"] == (
+                    f"{1 / int(row['expected_rank']):.6f}"
+                )
+    assert first_report == second_report
+    assert first_details == second_details

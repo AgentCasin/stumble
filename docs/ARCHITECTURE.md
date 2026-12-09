@@ -30,7 +30,7 @@ graph TB
 |`cli.py`|Arguments, invoking loader and engine, printing results|Contain logic|
 |`cleaner.py` + `decoding.py`|Recursive `.txt`/`.md` loading, portable decoding (BOM → UTF-8 → CP1252 → lossy Latin-1, binary skipping), tokenize → stopwords → stem|Rank documents|
 |`engine.py`|In-memory inverted index (term → file → frequency), synonym expansion, strategy scoring, top-k `Result(filename, score)`|Touch the file system or terminal|
-|`scripts/`|Measurement: `run_benchmark.py` (metrics → `results.md`), `export_test_log.py` (behavior checks → `test_log.csv`)|Search scoring|
+|`scripts/`|Measurement: `run_benchmark.py` (metrics and query evidence → `results.md` and `results_detail.csv`), `export_test_log.py` (behavior checks → `test_log.csv`)|Search scoring|
 
 ## How a search runs
 

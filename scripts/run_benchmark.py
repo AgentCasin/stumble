@@ -3,18 +3,32 @@
 from __future__ import annotations
 
 import argparse
+import csv
+import hashlib
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
-from stumble.cleaner import load_documents
+from stumble.cleaner import Document, clean, load_documents
 from stumble.engine import SearchEngine
 
 _STRATA = ("verbatim", "paraphrase", "colloquial", "impossible")
 _ALL_QUESTIONS_LABEL = "All questions"
 _ANSWERABLE_LABEL = "answerable"
+_DETAIL_FIELDS = (
+    "question_id",
+    "stratum",
+    "strategy",
+    "expected_rank",
+    "reciprocal_rank",
+    "expected_score",
+    "score_margin_to_next",
+    "content_term_coverage",
+    "top1_filename",
+)
 
 
 @dataclass(frozen=True)
@@ -24,7 +38,7 @@ class BenchmarkQuestion:
     identifier: int
     query: str
     stratum: str
-    expected_file: str
+    expected_file: str | None
     also_acceptable: tuple[str, ...]
 
 
@@ -44,6 +58,11 @@ class _SearchResult(Protocol):
     @property
     def filename(self) -> str:
         """Return the result filename."""
+        ...
+
+    @property
+    def score(self) -> float:
+        """Return the normalized relevance score."""
         ...
 
 
@@ -93,6 +112,13 @@ def calculate_metrics(
 def render_report(
     summaries: dict[str, MetricSummary],
     question_counts: dict[str, int] | None = None,
+    configuration: str | None = None,
+    *,
+    question_set_file: str | None = None,
+    question_set_sha256: str | None = None,
+    strategy: str | None = None,
+    corpus_document_count: int | None = None,
+    run_date: str | None = None,
 ) -> str:
     """Render benchmark metric summaries as a Markdown table."""
     labels = (
@@ -100,10 +126,24 @@ def render_report(
         if question_counts is not None
         else (_ALL_QUESTIONS_LABEL, *_STRATA)
     )
-    lines = ["| Stratum |"]
+    header = "| Stratum |"
     if question_counts is not None:
-        lines[0] += " questions |"
-    lines[0] += " accuracy@1 | accuracy@3 | MRR | recall@3 |"
+        header += " questions |"
+    header += " accuracy@1 | accuracy@3 | MRR | recall@3 |"
+    lines = [f"Configuration: {configuration}"] if configuration else []
+    if question_set_file is not None:
+        lines.append(f"Question set: {question_set_file}")
+    if question_set_sha256 is not None:
+        lines.append(f"Question set SHA-256: {question_set_sha256}")
+    if strategy is not None:
+        lines.append(f"Strategy: {strategy}")
+    if corpus_document_count is not None:
+        lines.append(f"Corpus documents: {corpus_document_count}")
+    if run_date is not None:
+        lines.append(f"Run date: {run_date}")
+    if lines:
+        lines.append("")
+    lines.append(header)
     count_separator = " ---: |" if question_counts is not None else ""
     lines.append(f"| --- |{count_separator} ---: | ---: | ---: | ---: |")
     for label in labels:
@@ -129,14 +169,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "--questions",
-        default="data/test_questions.json",
+        default="data/sample/test_questions.json",
         help="benchmark questions JSON file",
     )
     parser.add_argument(
         "--strategy",
         choices=("overlap", "bm25", "tfidf"),
-        default="overlap",
-        help="ranking strategy",
+        help="lexical ranking strategy (default: overlap)",
+    )
+    parser.add_argument(
+        "--semantic",
+        choices=("glove", "minilm"),
+        default=None,
+        help="semantic ranking backend",
     )
     parser.add_argument(
         "--top-k",
@@ -144,26 +189,47 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=3,
         help="minimum number of ranked results to evaluate per question",
     )
-    parser.add_argument(
+    expansion_group = parser.add_mutually_exclusive_group()
+    expansion_group.add_argument(
+        "--expand-synonyms",
+        action="store_true",
+        help="expand synonyms for lexical strategies only",
+    )
+    expansion_group.add_argument(
         "--no-synonyms",
         action="store_true",
-        help="disable synonym expansion for this benchmark run",
+        help=argparse.SUPPRESS,
     )
     arguments = parser.parse_args(argv)
     if arguments.top_k < 1:
         parser.error("--top-k must be at least 1")
+    if arguments.semantic is not None and arguments.strategy is not None:
+        parser.error(
+            f"choose either --strategy {arguments.strategy} or --semantic "
+            f"{arguments.semantic}, not both"
+        )
+    if arguments.semantic == "minilm":
+        parser.error("MiniLM backend not implemented yet — use --semantic glove")
 
     question_path = Path(arguments.questions)
     try:
         questions, corpus_name = _read_question_file(question_path)
         corpus_path = _resolve_corpus_path(arguments.corpus, corpus_name, question_path)
         documents = load_documents(corpus_path)
+        strategy = (
+            "embedding"
+            if arguments.semantic == "glove"
+            else arguments.strategy or "overlap"
+        )
+        expand_synonyms = arguments.expand_synonyms and not arguments.no_synonyms
         engine = SearchEngine(
             documents,
-            strategy=arguments.strategy,
-            use_synonyms=not arguments.no_synonyms,
+            strategy=strategy,
+            expand_synonyms=expand_synonyms,
         )
-        summaries = calculate_metrics(questions, engine, arguments.top_k)
+        summaries, detail_rows = _calculate_metrics_and_details(
+            questions, engine, arguments.top_k, documents, strategy
+        )
         question_counts = {
             _ANSWERABLE_LABEL: len(questions),
             **{
@@ -171,8 +237,34 @@ def main(argv: Sequence[str] | None = None) -> int:
                 for stratum in _STRATA
             },
         }
-        report = render_report(summaries, question_counts)
+        expansion_status = (
+            "ignored"
+            if arguments.semantic is not None
+            else "on"
+            if expand_synonyms
+            else "off"
+        )
+        semantic_backend = (
+            f"glove-{engine._embedding_dim}d"
+            if arguments.semantic == "glove" and engine._embedding_dim is not None
+            else arguments.semantic or "none"
+        )
+        configuration = (
+            f"expansion={expansion_status} "
+            f"semantic={semantic_backend} strategy={strategy}"
+        )
+        report = render_report(
+            summaries,
+            question_counts,
+            configuration,
+            question_set_file=question_path.name,
+            question_set_sha256=hashlib.sha256(question_path.read_bytes()).hexdigest(),
+            strategy=strategy,
+            corpus_document_count=len(documents),
+            run_date=datetime.now(UTC).date().isoformat(),
+        )
         Path("results.md").write_text(report, encoding="utf-8")
+        _write_details(Path("results_detail.csv"), detail_rows)
     except (OSError, TypeError, ValueError) as error:
         parser.error(str(error))
 
@@ -202,8 +294,13 @@ def _read_question_file(
     questions: list[BenchmarkQuestion] = []
     for position, raw_question in enumerate(raw_questions, start=1):
         if not isinstance(raw_question, dict):
-            raise TypeError(f"Question {position} must be a JSON object")
+            raise TypeError(f"Question {position} in {path} must be a JSON object")
         identifier = raw_question.get("id", position)
+        question_label = (
+            f"question id {identifier}"
+            if isinstance(identifier, int) and not isinstance(identifier, bool)
+            else f"question at position {position}"
+        )
         query = raw_question.get("query")
         stratum = raw_question.get("stratum")
         expected_file = raw_question.get("expected_file")
@@ -213,12 +310,19 @@ def _read_question_file(
         if not isinstance(query, str) or not query:
             raise TypeError(f"Question {position} query must be a non-empty string")
         if not isinstance(stratum, str) or stratum not in _STRATA:
+            field_status = "missing" if "stratum" not in raw_question else "invalid"
             raise ValueError(
-                f"Question {position} stratum must be one of {', '.join(_STRATA)}"
+                f"Questions file {path}: {question_label} has {field_status} "
+                f"field 'stratum'; expected one of {', '.join(_STRATA)}"
             )
-        if not isinstance(expected_file, str) or not expected_file:
+        if stratum == "impossible" and expected_file is None:
+            validated_expected_file = None
+        elif isinstance(expected_file, str) and expected_file:
+            validated_expected_file = expected_file
+        else:
             raise TypeError(
-                f"Question {position} expected_file must be a non-empty string"
+                f"Questions file {path}: {question_label} expected_file must be "
+                "a non-empty string (or null for an impossible question)"
             )
         if not isinstance(acceptable, list) or not all(
             isinstance(filename, str) and filename for filename in acceptable
@@ -231,7 +335,7 @@ def _read_question_file(
                 identifier=identifier,
                 query=query,
                 stratum=stratum,
-                expected_file=expected_file,
+                expected_file=validated_expected_file,
                 also_acceptable=tuple(acceptable),
             )
         )
@@ -266,8 +370,15 @@ def _calculate_question_metrics(
 ) -> MetricSummary:
     """Compute the four benchmark metrics for one question."""
     requested_results = max(3, top_k)
-    relevant = {question.expected_file, *question.also_acceptable}
     results = engine.search(question.query, top_k=requested_results)
+    return _metrics_for_results(question, results)
+
+
+def _metrics_for_results(
+    question: BenchmarkQuestion, results: Sequence[_SearchResult]
+) -> MetricSummary:
+    """Compute the four benchmark metrics from an existing ranked result list."""
+    relevant = {question.expected_file, *question.also_acceptable}
     filenames = [result.filename for result in results]
     top_three = filenames[:3]
     reciprocal_rank = 0.0
@@ -281,6 +392,99 @@ def _calculate_question_metrics(
         mrr=reciprocal_rank,
         recall_at_3=len(relevant.intersection(top_three)) / len(relevant),
     )
+
+
+def _calculate_metrics_and_details(
+    questions: Sequence[BenchmarkQuestion],
+    engine: _SearchEngine,
+    top_k: int,
+    documents: Sequence[Document],
+    strategy: str,
+) -> tuple[dict[str, MetricSummary], list[dict[str, str | int]]]:
+    """Evaluate each question once and return aggregate metrics and evidence rows."""
+    if top_k < 1:
+        raise ValueError("top_k must be at least 1")
+
+    content_vocabulary = {
+        term for document in documents for term in clean(document.text)
+    }
+    scored_questions: list[tuple[BenchmarkQuestion, MetricSummary]] = []
+    detail_rows: list[dict[str, str | int]] = []
+    requested_results = max(3, top_k)
+    for question in questions:
+        results = engine.search(question.query, top_k=requested_results)
+        scored_questions.append((question, _metrics_for_results(question, results)))
+        detail_rows.append(_detail_row(question, results, content_vocabulary, strategy))
+    summaries = _summarize_questions(scored_questions)
+    return summaries, detail_rows
+
+
+def _summarize_questions(
+    scored_questions: Sequence[tuple[BenchmarkQuestion, MetricSummary]],
+) -> dict[str, MetricSummary]:
+    """Average aggregate and per-stratum metrics."""
+    summaries = {
+        _ALL_QUESTIONS_LABEL: _average_metrics(
+            [metrics for _, metrics in scored_questions]
+        )
+    }
+    for stratum in _STRATA:
+        summaries[stratum] = _average_metrics(
+            [
+                metrics
+                for question, metrics in scored_questions
+                if question.stratum == stratum
+            ]
+        )
+    return summaries
+
+
+def _detail_row(
+    question: BenchmarkQuestion,
+    results: Sequence[_SearchResult],
+    content_vocabulary: set[str],
+    strategy: str,
+) -> dict[str, str | int]:
+    """Build deterministic evidence for one question's ranked results."""
+    filenames = [result.filename for result in results]
+    query_terms = clean(question.query)
+    rank: int | str = "n/a"
+    reciprocal_rank = 0.0
+    expected_score = "n/a"
+    score_margin = "n/a"
+
+    if question.stratum != "impossible" and question.expected_file is not None:
+        try:
+            expected_index = filenames.index(question.expected_file)
+        except ValueError:
+            pass
+        else:
+            rank = expected_index + 1
+            reciprocal_rank = 1.0 / rank
+            expected_score = f"{results[expected_index].score:.6f}"
+            if expected_index + 1 < len(results):
+                score_margin = f"{results[expected_index].score - results[expected_index + 1].score:.6f}"
+
+    resolved_count = sum(term in content_vocabulary for term in query_terms)
+    return {
+        "question_id": question.identifier,
+        "stratum": question.stratum,
+        "strategy": strategy,
+        "expected_rank": rank,
+        "reciprocal_rank": f"{reciprocal_rank:.6f}",
+        "expected_score": expected_score,
+        "score_margin_to_next": score_margin,
+        "content_term_coverage": f"{resolved_count}/{len(query_terms)}",
+        "top1_filename": filenames[0] if filenames else "n/a",
+    }
+
+
+def _write_details(path: Path, rows: Sequence[dict[str, str | int]]) -> None:
+    """Write per-question evidence as stable UTF-8 CSV."""
+    with path.open("w", encoding="utf-8", newline="") as output:
+        writer = csv.DictWriter(output, fieldnames=_DETAIL_FIELDS, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 def _average_metrics(metrics: Sequence[MetricSummary]) -> MetricSummary:

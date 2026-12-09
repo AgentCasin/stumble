@@ -119,7 +119,10 @@ def test_document_synonyms_expand_indexed_terms(
     )
     monkeypatch.chdir(tmp_path)
 
-    results = SearchEngine([Document("vehicle.txt", "car")]).search("automobile")
+    results = SearchEngine(
+        [Document("vehicle.txt", "car")],
+        expand_synonyms=True,
+    ).search("automobile")
 
     assert [result.filename for result in results] == ["vehicle.txt"]
 
@@ -144,7 +147,10 @@ def test_query_synonyms_expand_query_terms(
     )
     monkeypatch.chdir(tmp_path)
 
-    results = SearchEngine([Document("vehicle.txt", "automobile")]).search("car")
+    results = SearchEngine(
+        [Document("vehicle.txt", "automobile")],
+        expand_synonyms=True,
+    ).search("car")
 
     assert [result.filename for result in results] == ["vehicle.txt"]
 
@@ -159,7 +165,10 @@ def test_synonym_expansion_deduplicates_matches(
     )
     monkeypatch.chdir(tmp_path)
 
-    results = SearchEngine([Document("vehicle.txt", "car")]).search("car car")
+    results = SearchEngine(
+        [Document("vehicle.txt", "car")],
+        expand_synonyms=True,
+    ).search("car car")
 
     assert len(results) == 1
     assert results[0].score == 1.0
@@ -183,7 +192,7 @@ def test_synonym_file_changes_document_ranking(
         json.dumps({"route": ["path", "way"], "best": ["shortest", "optimal"]}),
         encoding="utf-8",
     )
-    with_synonyms = SearchEngine(corpus).search("path")
+    with_synonyms = SearchEngine(corpus, expand_synonyms=True).search("path")
 
     assert [result.filename for result in without_synonyms] == ["z_path.txt"]
     assert [result.filename for result in with_synonyms] == [

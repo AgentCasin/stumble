@@ -1,13 +1,11 @@
 {
-  "version": 1,
+  "version": "benchmark-v1-sample",
   "corpus": "data/sample",
-  "top_k_reported": [
-    1
-  ],
   "questions": [
     {
       "id": 1,
       "query": "when is a search guaranteed to give the best route",
+      "stratum": "paraphrase",
       "expected_file": "lecture3_pathfinding.md",
       "also_acceptable": [],
       "author": "AI-generated sample"
@@ -15,6 +13,7 @@
     {
       "id": 2,
       "query": "how do you make a computer pick good chess moves",
+      "stratum": "colloquial",
       "expected_file": "lecture5_minimax.txt",
       "also_acceptable": [],
       "author": "AI-generated sample"
@@ -22,6 +21,7 @@
     {
       "id": 3,
       "query": "what makes one search smarter than another",
+      "stratum": "paraphrase",
       "expected_file": "lecture3_pathfinding.md",
       "also_acceptable": [
         "lecture5_minimax.txt"
@@ -31,6 +31,7 @@
     {
       "id": 4,
       "query": "difference between finding stored info and deriving new facts",
+      "stratum": "paraphrase",
       "expected_file": "lecture7_knowledge.txt",
       "also_acceptable": [],
       "author": "AI-generated sample"
@@ -38,7 +39,24 @@
     {
       "id": 5,
       "query": "why does the engine check twice as far ahead",
+      "stratum": "colloquial",
       "expected_file": "lecture5_minimax.txt",
+      "also_acceptable": [],
+      "author": "AI-generated sample"
+    },
+    {
+      "id": 6,
+      "query": "How do we store what a program \"knows\" so it can reason with it?",
+      "stratum": "verbatim",
+      "expected_file": "lecture7_knowledge.txt",
+      "also_acceptable": [],
+      "author": "AI-generated sample"
+    },
+    {
+      "id": 7,
+      "query": "How do I teleport directly to Mars using a household toaster?",
+      "stratum": "impossible",
+      "expected_file": null,
       "also_acceptable": [],
       "author": "AI-generated sample"
     }

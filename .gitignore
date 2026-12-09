@@ -1,4 +1,6 @@
 # Data folder / Scripts
+results_detail.csv
+glove.6B.50d.txt
 test_log.csv
 raw_data/
 *.ps1
