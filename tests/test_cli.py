@@ -143,21 +143,109 @@ def test_missing_embeddings_file_points_to_builder(
 
 
 def test_strategy_and_semantic_are_mutually_exclusive(tmp_path: Path, capsys) -> None:
-    with pytest.raises(SystemExit) as error:
-        main(["query", "--strategy", "bm25", "--semantic", "glove"])
+    for backend in ("glove", "minilm"):
+        with pytest.raises(SystemExit) as error:
+            main(["query", "--strategy", "bm25", "--semantic", backend])
 
-    assert error.value.code == 2
-    assert "choose either --strategy bm25 or --semantic glove, not both" in (
-        capsys.readouterr().err
+        assert error.value.code == 2
+        assert (
+            f"choose either --strategy bm25 or --semantic {backend}, not both"
+            in capsys.readouterr().err
+        )
+
+
+def test_minilm_ranks_semantically_close_documents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    class FakeEncoder:
+        def embed(self, texts: list[str]) -> list[list[float]]:
+            vectors = {
+                "vehicle fast": [1.0, 0.0],
+                "vehicle slow": [0.2, 0.98],
+                "vehicle quick": [1.0, 0.0],
+            }
+            return [vectors[text] for text in texts]
+
+    monkeypatch.chdir(tmp_path)
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    (corpus / "close.md").write_text("vehicle fast", encoding="utf-8")
+    (corpus / "far.md").write_text("vehicle slow", encoding="utf-8")
+    monkeypatch.setattr("stumble.cli.get_encoder", FakeEncoder)
+
+    assert (
+        main(
+            [
+                "vehicle quick",
+                "--path",
+                str(corpus),
+                "--semantic",
+                "minilm",
+            ]
+        )
+        == 0
     )
 
+    assert capsys.readouterr().out.startswith(" 1.000  close.md\n")
 
-def test_minilm_is_reserved_with_clear_error(capsys) -> None:
+
+def test_minilm_missing_extra_is_reported_without_traceback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    corpus = _make_corpus(tmp_path)
+    message = (
+        "MiniLM backend requires the optional 'semantic' extra — install with "
+        "'uv sync --extra semantic'"
+    )
+
+    def missing_encoder():
+        raise ImportError(message)
+
+    monkeypatch.setattr("stumble.cli.get_encoder", missing_encoder)
     with pytest.raises(SystemExit) as error:
-        main(["query", "--semantic", "minilm"])
+        main(["apple", "--path", str(corpus), "--semantic", "minilm"])
 
     assert error.value.code == 2
-    assert (
-        "MiniLM backend not implemented yet — use --semantic glove"
-        in capsys.readouterr().err
+    stderr = capsys.readouterr().err
+    assert message in stderr
+    assert "Traceback" not in stderr
+
+
+def test_minilm_help_documents_local_setup_and_offline_use(
+    capsys,
+) -> None:
+    with pytest.raises(SystemExit) as error:
+        main(["--help"])
+
+    assert error.value.code == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "~90MB" in help_text
+    assert "offline afterward" in help_text
+    assert "no query data off-device" in help_text
+
+
+def test_minilm_help_documentation_is_present_in_benchmark(capsys) -> None:
+    from scripts.run_benchmark import main as benchmark_main
+
+    with pytest.raises(SystemExit) as error:
+        benchmark_main(["--help"])
+
+    assert error.value.code == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "~90MB" in help_text
+    assert "offline afterward" in help_text
+    assert "no query data off-device" in help_text
+
+
+def test_not_implemented_message_is_absent_from_runtime_sources() -> None:
+    source_root = Path(__file__).parents[1]
+    runtime_directories = (source_root / "src", source_root / "scripts")
+
+    assert all(
+        "not implemented yet" not in path.read_text(encoding="utf-8").lower()
+        for directory in runtime_directories
+        for path in directory.rglob("*.py")
     )

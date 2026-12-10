@@ -14,6 +14,7 @@ from typing import Protocol
 
 from stumble.cleaner import Document, clean, load_documents
 from stumble.engine import SearchEngine
+from stumble.semantic import get_encoder
 
 _STRATA = ("verbatim", "paraphrase", "colloquial", "impossible")
 _ALL_QUESTIONS_LABEL = "All questions"
@@ -73,6 +74,16 @@ class _SearchEngine(Protocol):
         """Return ranked results for a query."""
         ...
 
+    @property
+    def last_gate_eligible_count(self) -> int:
+        """Return the number of documents admitted by the last lexical gate."""
+        ...
+
+    @property
+    def last_gate_excluded_count(self) -> int:
+        """Return the number of documents excluded by the last lexical gate."""
+        ...
+
 
 def load_questions(path: str | Path) -> list[BenchmarkQuestion]:
     """Load and validate benchmark questions from a JSON file."""
@@ -119,6 +130,7 @@ def render_report(
     strategy: str | None = None,
     corpus_document_count: int | None = None,
     run_date: str | None = None,
+    gate_summary: str | None = None,
 ) -> str:
     """Render benchmark metric summaries as a Markdown table."""
     labels = (
@@ -141,6 +153,8 @@ def render_report(
         lines.append(f"Corpus documents: {corpus_document_count}")
     if run_date is not None:
         lines.append(f"Run date: {run_date}")
+    if gate_summary is not None:
+        lines.append(gate_summary)
     if lines:
         lines.append("")
     lines.append(header)
@@ -181,7 +195,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--semantic",
         choices=("glove", "minilm"),
         default=None,
-        help="semantic ranking backend",
+        help=(
+            "semantic backend: glove, or minilm (downloads ~90MB once during "
+            "setup; runs offline afterward and sends no query data off-device)"
+        ),
     )
     parser.add_argument(
         "--top-k",
@@ -208,9 +225,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"choose either --strategy {arguments.strategy} or --semantic "
             f"{arguments.semantic}, not both"
         )
-    if arguments.semantic == "minilm":
-        parser.error("MiniLM backend not implemented yet — use --semantic glove")
-
     question_path = Path(arguments.questions)
     try:
         questions, corpus_name = _read_question_file(question_path)
@@ -218,16 +232,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         documents = load_documents(corpus_path)
         strategy = (
             "embedding"
-            if arguments.semantic == "glove"
+            if arguments.semantic in {"glove", "minilm"}
             else arguments.strategy or "overlap"
         )
         expand_synonyms = arguments.expand_synonyms and not arguments.no_synonyms
+        encoder = get_encoder() if arguments.semantic == "minilm" else None
         engine = SearchEngine(
             documents,
             strategy=strategy,
             expand_synonyms=expand_synonyms,
+            encoder=encoder,
         )
-        summaries, detail_rows = _calculate_metrics_and_details(
+        summaries, detail_rows, gate_counts = _calculate_metrics_and_details(
             questions, engine, arguments.top_k, documents, strategy
         )
         question_counts = {
@@ -253,6 +269,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"expansion={expansion_status} "
             f"semantic={semantic_backend} strategy={strategy}"
         )
+        gate_summary = (
+            f"Lexical gate: {gate_counts[0]} eligible document-query pairs; "
+            f"{gate_counts[1]} excluded."
+            if arguments.semantic is not None
+            else None
+        )
         report = render_report(
             summaries,
             question_counts,
@@ -262,10 +284,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             strategy=strategy,
             corpus_document_count=len(documents),
             run_date=datetime.now(UTC).date().isoformat(),
+            gate_summary=gate_summary,
         )
         Path("results.md").write_text(report, encoding="utf-8")
         _write_details(Path("results_detail.csv"), detail_rows)
-    except (OSError, TypeError, ValueError) as error:
+    except (ImportError, OSError, TypeError, ValueError) as error:
         parser.error(str(error))
 
     print(report, end="")
@@ -400,7 +423,11 @@ def _calculate_metrics_and_details(
     top_k: int,
     documents: Sequence[Document],
     strategy: str,
-) -> tuple[dict[str, MetricSummary], list[dict[str, str | int]]]:
+) -> tuple[
+    dict[str, MetricSummary],
+    list[dict[str, str | int]],
+    tuple[int, int],
+]:
     """Evaluate each question once and return aggregate metrics and evidence rows."""
     if top_k < 1:
         raise ValueError("top_k must be at least 1")
@@ -410,13 +437,17 @@ def _calculate_metrics_and_details(
     }
     scored_questions: list[tuple[BenchmarkQuestion, MetricSummary]] = []
     detail_rows: list[dict[str, str | int]] = []
+    gate_eligible = 0
+    gate_excluded = 0
     requested_results = max(3, top_k)
     for question in questions:
         results = engine.search(question.query, top_k=requested_results)
+        gate_eligible += engine.last_gate_eligible_count
+        gate_excluded += engine.last_gate_excluded_count
         scored_questions.append((question, _metrics_for_results(question, results)))
         detail_rows.append(_detail_row(question, results, content_vocabulary, strategy))
     summaries = _summarize_questions(scored_questions)
-    return summaries, detail_rows
+    return summaries, detail_rows, (gate_eligible, gate_excluded)
 
 
 def _summarize_questions(

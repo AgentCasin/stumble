@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from stumble.cleaner import Document, clean
+from stumble.semantic import Encoder
 
 _STRATEGIES = frozenset({"overlap", "bm25", "tfidf"})
 _EMBEDDINGS_FORMAT = "embeddings-v1"
@@ -36,10 +37,11 @@ class SearchEngine:
         corpus: Iterable[Document],
         strategy: str = "overlap",
         expand_synonyms: bool = False,
+        encoder: Encoder | None = None,
     ) -> None:
         """Initialize the index for a non-empty corpus and ranking strategy."""
         embeddings_path = Path.cwd() / "data" / "embeddings.json"
-        embedding_available = embeddings_path.is_file()
+        embedding_available = embeddings_path.is_file() or encoder is not None
         available_strategies = _STRATEGIES | (
             frozenset({"embedding"}) if embedding_available else frozenset()
         )
@@ -62,7 +64,12 @@ class SearchEngine:
                 raise TypeError("Search corpus entries must be Document instances")
 
         self._strategy = strategy
+        if encoder is not None and strategy != "embedding":
+            raise ValueError("An encoder can only be used with the embedding strategy")
+        self._encoder = encoder
         self.query_coverage: str | None = None
+        self.last_gate_eligible_count = 0
+        self.last_gate_excluded_count = len(documents)
         self._expand_synonyms_enabled = expand_synonyms and strategy != "embedding"
         self._synonyms = (
             self._load_synonyms(Path.cwd() / "data" / "synonyms.json")
@@ -74,10 +81,13 @@ class SearchEngine:
         self._document_vectors: dict[str, tuple[tuple[float, ...], ...]] = {}
         self._document_oov_counts: dict[str, int] = {}
         if strategy == "embedding":
-            self._embeddings, self._embedding_dim = self._load_embeddings(
-                embeddings_path
-            )
-            self._document_vectors = self._build_document_vectors(documents)
+            if encoder is None:
+                self._embeddings, self._embedding_dim = self._load_embeddings(
+                    embeddings_path
+                )
+                self._document_vectors = self._build_document_vectors(documents)
+            else:
+                self._document_vectors = self._build_encoded_document_vectors(documents)
         self._index: dict[str, dict[str, int]] = defaultdict(dict)
         self._doc_lengths: dict[str, int] = {}
 
@@ -101,6 +111,34 @@ class SearchEngine:
             return []
 
         if self._strategy == "embedding":
+            query_content_terms = set(clean(query))
+            eligible_filenames = self._eligible_document_names(query_content_terms)
+            self.last_gate_eligible_count = len(eligible_filenames)
+            self.last_gate_excluded_count = self._document_count - len(
+                eligible_filenames
+            )
+            if not query_content_terms:
+                self.query_coverage = "content coverage: 0/0"
+                return []
+
+            if self._encoder is not None:
+                self.query_coverage = (
+                    f"content coverage: {len(query_content_terms)}/"
+                    f"{len(query_content_terms)}"
+                )
+                if not eligible_filenames:
+                    return []
+                query_vector = self._embed_texts([query])[0]
+                if len(query_vector) != self._embedding_dim:
+                    raise ValueError(
+                        "MiniLM query embedding dimension does not match document "
+                        f"embeddings ({len(query_vector)} != {self._embedding_dim})"
+                    )
+                return self._rank_embedding_documents(
+                    query_vector,
+                    eligible_filenames,
+                )[:top_k]
+
             known_terms, oov_count = self._resolve_embedding_terms(query)
             known_count = len(known_terms)
             term_count = known_count + oov_count
@@ -117,36 +155,10 @@ class SearchEngine:
             if query_vector is None:
                 return []
 
-            raw_scores: dict[str, float] = {}
-            query_content_terms = set(clean(query))
-            for filename, passage_vectors in self._document_vectors.items():
-                if not any(
-                    filename in self._index.get(term, {})
-                    for term in query_content_terms
-                ):
-                    continue
-                similarity = max(
-                    self._cosine(query_vector, passage_vector)
-                    for passage_vector in passage_vectors
-                )
-                if similarity > 0:
-                    raw_scores[filename] = similarity
-            if not raw_scores:
-                return []
-
-            maximum = max(raw_scores.values())
-            if maximum <= 0:
-                return []
-            results = [
-                Result(
-                    filename,
-                    max(0.0, min(1.0, score / maximum)),
-                    self.query_coverage,
-                )
-                for filename, score in raw_scores.items()
-            ]
-            results.sort(key=lambda result: (-result.score, result.filename))
-            return results[:top_k]
+            return self._rank_embedding_documents(
+                query_vector,
+                eligible_filenames,
+            )[:top_k]
 
         normalized_query = clean(query)
         if self._expand_synonyms_enabled:
@@ -259,6 +271,47 @@ class SearchEngine:
             return None
         return tuple(value / weight_sum for value in weighted_sum)
 
+    def _eligible_document_names(self, query_terms: set[str]) -> set[str]:
+        """Return documents sharing at least one cleaned query term."""
+        eligible: set[str] = set()
+        for term in query_terms:
+            eligible.update(self._index.get(term, {}))
+        return eligible
+
+    def _rank_embedding_documents(
+        self,
+        query_vector: tuple[float, ...],
+        eligible_filenames: set[str],
+    ) -> list[Result]:
+        """Rank eligible documents by their best passage cosine."""
+        raw_scores: dict[str, float] = {}
+        for filename in eligible_filenames:
+            passage_vectors = self._document_vectors.get(filename)
+            if not passage_vectors:
+                continue
+            similarity = max(
+                self._cosine(query_vector, passage_vector)
+                for passage_vector in passage_vectors
+            )
+            if similarity > 0:
+                raw_scores[filename] = similarity
+        if not raw_scores:
+            return []
+
+        maximum = max(raw_scores.values())
+        if maximum <= 0:
+            return []
+        results = [
+            Result(
+                filename,
+                max(0.0, min(1.0, score / maximum)),
+                self.query_coverage,
+            )
+            for filename, score in raw_scores.items()
+        ]
+        results.sort(key=lambda result: (-result.score, result.filename))
+        return results
+
     def _resolve_embedding_terms(self, text: str) -> tuple[list[str], int]:
         """Resolve cleaned content terms and count only unresolved content terms."""
         resolved: list[str] = []
@@ -269,6 +322,24 @@ class SearchEngine:
                 continue
             resolved.append(term)
         return resolved, oov_count
+
+    def _embed_texts(self, texts: list[str]) -> list[tuple[float, ...]]:
+        """Encode texts and validate returned vector counts and dimensions."""
+        if self._encoder is None:
+            raise RuntimeError("No semantic encoder is configured")
+        vectors = self._encoder.embed(texts)
+        if len(vectors) != len(texts):
+            raise ValueError(
+                "Semantic encoder returned an unexpected number of embeddings"
+            )
+        normalized = [tuple(float(value) for value in vector) for vector in vectors]
+        if self._embedding_dim is None and normalized:
+            self._embedding_dim = len(normalized[0])
+        if self._embedding_dim is None or any(
+            len(vector) != self._embedding_dim for vector in normalized
+        ):
+            raise ValueError("Semantic encoder returned inconsistent dimensions")
+        return normalized
 
     def _build_document_vectors(
         self,
@@ -306,6 +377,30 @@ class SearchEngine:
             if passage_vectors:
                 vectors[document.filename] = tuple(passage_vectors)
         return vectors
+
+    def _build_encoded_document_vectors(
+        self,
+        documents: tuple[Document, ...],
+    ) -> dict[str, tuple[tuple[float, ...], ...]]:
+        """Encode and cache each document passage with the injected encoder."""
+        passage_texts: list[str] = []
+        document_passage_ranges: dict[str, tuple[int, int]] = {}
+        for document in documents:
+            passages = self._split_passages(document.text)
+            start = len(passage_texts)
+            passage_texts.extend(passages)
+            document_passage_ranges[document.filename] = (
+                start,
+                len(passage_texts),
+            )
+
+        vectors = self._embed_texts(passage_texts) if passage_texts else []
+        document_vectors: dict[str, tuple[tuple[float, ...], ...]] = {}
+        for document in documents:
+            start, end = document_passage_ranges[document.filename]
+            if start < end:
+                document_vectors[document.filename] = tuple(vectors[start:end])
+        return document_vectors
 
     @staticmethod
     def _split_passages(text: str) -> list[str]:

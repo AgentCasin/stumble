@@ -307,6 +307,118 @@ def test_semantic_benchmark_passthrough_records_configuration(
     assert "| Stratum | questions | accuracy@1 |" in report
 
 
+def test_minilm_benchmark_uses_encoder_and_reports_gate_counts(
+    tmp_path: Path, monkeypatch
+) -> None:
+    class FakeEncoder:
+        def embed(self, texts: list[str]) -> list[list[float]]:
+            vectors = {
+                "vehicle fast": [0.98, 0.2],
+                "distant concept": [0.2, 0.98],
+                "vehicle quick": [1.0, 0.0],
+            }
+            return [vectors[text] for text in texts]
+
+    corpus_directory = tmp_path / "corpus"
+    corpus_directory.mkdir()
+    (corpus_directory / "close.md").write_text("vehicle fast", encoding="utf-8")
+    (corpus_directory / "excluded.md").write_text("distant concept", encoding="utf-8")
+    questions_path = tmp_path / "questions.json"
+    questions_path.write_text(
+        json.dumps(
+            {
+                "questions": [
+                    {
+                        "id": 1,
+                        "query": "vehicle quick",
+                        "stratum": "paraphrase",
+                        "expected_file": "close.md",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("scripts.run_benchmark.get_encoder", FakeEncoder)
+
+    assert (
+        main(
+            [
+                "--corpus",
+                str(corpus_directory),
+                "--questions",
+                str(questions_path),
+                "--semantic",
+                "minilm",
+            ]
+        )
+        == 0
+    )
+
+    report = (tmp_path / "results.md").read_text(encoding="utf-8")
+    rows = list(
+        csv.DictReader(
+            (tmp_path / "results_detail.csv").read_text(encoding="utf-8").splitlines()
+        )
+    )
+    assert (
+        "Configuration: expansion=ignored semantic=minilm strategy=embedding" in report
+    )
+    assert "Lexical gate: 1 eligible document-query pairs; 1 excluded." in report
+    assert rows[0]["top1_filename"] == "close.md"
+
+
+def test_minilm_benchmark_missing_extra_is_reported_without_traceback(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    corpus_directory = tmp_path / "corpus"
+    corpus_directory.mkdir()
+    (corpus_directory / "note.md").write_text("vehicle fast", encoding="utf-8")
+    questions_path = tmp_path / "questions.json"
+    questions_path.write_text(
+        json.dumps(
+            {
+                "questions": [
+                    {
+                        "query": "vehicle quick",
+                        "stratum": "paraphrase",
+                        "expected_file": "note.md",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    message = (
+        "MiniLM backend requires the optional 'semantic' extra — install with "
+        "'uv sync --extra semantic'"
+    )
+
+    def missing_encoder():
+        raise ImportError(message)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("scripts.run_benchmark.get_encoder", missing_encoder)
+
+    with pytest.raises(SystemExit) as error:
+        main(
+            [
+                "--corpus",
+                str(corpus_directory),
+                "--questions",
+                str(questions_path),
+                "--semantic",
+                "minilm",
+            ]
+        )
+
+    assert error.value.code == 2
+    stderr = capsys.readouterr().err
+    assert message in stderr
+    assert "Traceback" not in stderr
+
+
 def test_run_writes_input_metadata_and_deterministic_detail_csv(
     tmp_path: Path, monkeypatch
 ) -> None:

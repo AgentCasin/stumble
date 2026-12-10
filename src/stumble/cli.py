@@ -3,6 +3,7 @@ from collections.abc import Sequence
 
 from .cleaner import load_documents
 from .engine import SearchEngine
+from .semantic import get_encoder
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -25,7 +26,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--semantic",
         choices=["glove", "minilm"],
         default=None,
-        help="semantic ranking backend (glove, or reserved minilm backend)",
+        help=(
+            "semantic backend: glove, or minilm (downloads ~90MB once during "
+            "setup; runs offline afterward and sends no query data off-device)"
+        ),
     )
     parser.add_argument("--top-k", type=int, default=3)
     parser.add_argument("--show-snippets", action="store_true")
@@ -35,23 +39,25 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"choose either --strategy {args.strategy} or --semantic "
             f"{args.semantic}, not both"
         )
-    if args.semantic == "minilm":
-        parser.error("MiniLM backend not implemented yet — use --semantic glove")
-
-    strategy = "embedding" if args.semantic == "glove" else args.strategy or "bm25"
+    strategy = (
+        "embedding" if args.semantic in {"glove", "minilm"} else args.strategy or "bm25"
+    )
     try:
+        documents = load_documents(args.path)
+        encoder = get_encoder() if args.semantic == "minilm" else None
         engine = SearchEngine(
-            load_documents(args.path),
+            documents,
             strategy=strategy,
             expand_synonyms=args.expand_synonyms,
+            encoder=encoder,
         )
-    except (OSError, TypeError, ValueError) as error:
+    except (ImportError, OSError, TypeError, ValueError) as error:
         parser.error(str(error))
 
     results = engine.search(args.query, top_k=args.top_k)
     for r in results:
         print(f"{r.score:6.3f}  {r.filename}")
-    if args.semantic == "glove" and not results and engine.query_coverage is not None:
+    if args.semantic is not None and not results and engine.query_coverage is not None:
         print(engine.query_coverage)
     return 0
 

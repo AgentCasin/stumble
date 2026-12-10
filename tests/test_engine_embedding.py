@@ -233,6 +233,82 @@ def test_embedding_known_term_query_keeps_existing_result_scores(
     ]
 
 
+def test_injected_encoder_caches_documents_and_ranks_semantic_matches() -> None:
+    class FakeEncoder:
+        def __init__(self) -> None:
+            self.calls: list[list[str]] = []
+
+        def embed(self, texts: list[str]) -> list[list[float]]:
+            self.calls.append(texts)
+            vectors = {
+                "vehicle fast": [0.98, 0.2],
+                "vehicle slow": [0.2, 0.98],
+                "vehicle quick": [1.0, 0.0],
+            }
+            return [vectors[text] for text in texts]
+
+    encoder = FakeEncoder()
+    engine = SearchEngine(
+        [
+            Document("close.txt", "vehicle fast"),
+            Document("distant.txt", "vehicle slow"),
+        ],
+        strategy="embedding",
+        encoder=encoder,
+    )
+
+    assert encoder.calls == [["vehicle fast", "vehicle slow"]]
+    results = engine.search("vehicle quick")
+
+    assert [result.filename for result in results] == ["close.txt", "distant.txt"]
+    assert results[0].score == 1.0
+    assert 0.0 < results[1].score < 1.0
+    assert results[0].coverage == "content coverage: 2/2"
+    assert encoder.calls[-1] == ["vehicle quick"]
+
+
+def test_glove_embedding_ranking_is_byte_deterministic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    write_embeddings(
+        tmp_path / "data" / "embeddings.json",
+        {
+            "alpha": [127, 0, 0, 0],
+            "beta": [0, 127, 0, 0],
+        },
+    )
+    engine = SearchEngine(
+        [
+            Document("a.txt", "alpha"),
+            Document("b.txt", "alpha beta"),
+            Document("c.txt", "beta"),
+        ],
+        strategy="embedding",
+    )
+
+    first = json.dumps(
+        [
+            (result.filename, result.score, result.coverage)
+            for result in engine.search("alpha")
+        ],
+        separators=(",", ":"),
+    ).encode("utf-8")
+    second = json.dumps(
+        [
+            (result.filename, result.score, result.coverage)
+            for result in engine.search("alpha")
+        ],
+        separators=(",", ":"),
+    ).encode("utf-8")
+
+    assert first == second
+    assert first == (
+        b'[["a.txt",1.0,"content coverage: 1/1"],'
+        b'["b.txt",0.7071067811865475,"content coverage: 1/1"]]'
+    )
+
+
 def test_embedding_missing_file_reports_builder_command(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
