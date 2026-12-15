@@ -1,9 +1,9 @@
-# Data folder / Scripts
+# Data folder / Generated outputs
+data/*
+!data/sample
+results.md
 results_detail.csv
-glove.6B.50d.txt
 test_log.csv
-raw_data/
-*.ps1
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
