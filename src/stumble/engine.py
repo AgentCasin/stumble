@@ -38,6 +38,7 @@ class SearchEngine:
         strategy: str = "overlap",
         expand_synonyms: bool = False,
         encoder: Encoder | None = None,
+        no_gate: bool = False,
     ) -> None:
         """Initialize the index for a non-empty corpus and ranking strategy."""
         embeddings_path = Path.cwd() / "data" / "embeddings.json"
@@ -64,6 +65,7 @@ class SearchEngine:
                 raise TypeError("Search corpus entries must be Document instances")
 
         self._strategy = strategy
+        self._no_gate = no_gate
         if encoder is not None and strategy != "embedding":
             raise ValueError("An encoder can only be used with the embedding strategy")
         self._encoder = encoder
@@ -79,7 +81,6 @@ class SearchEngine:
         self._embeddings: dict[str, tuple[float, ...]] = {}
         self._embedding_dim: int | None = None
         self._document_vectors: dict[str, tuple[tuple[float, ...], ...]] = {}
-        self._document_oov_counts: dict[str, int] = {}
         if strategy == "embedding":
             if encoder is None:
                 self._embeddings, self._embedding_dim = self._load_embeddings(
@@ -112,21 +113,25 @@ class SearchEngine:
 
         if self._strategy == "embedding":
             query_content_terms = set(clean(query))
-            eligible_filenames = self._eligible_document_names(query_content_terms)
+            eligible_filenames = (
+                set(self._document_vectors)
+                if self._no_gate
+                else self._eligible_document_names(query_content_terms)
+            )
             self.last_gate_eligible_count = len(eligible_filenames)
             self.last_gate_excluded_count = self._document_count - len(
                 eligible_filenames
             )
-            if not query_content_terms:
+            if self._encoder is not None:
+                self.query_coverage = "coverage: n/a (subword tokenizer)"
+            elif not query_content_terms:
                 self.query_coverage = "content coverage: 0/0"
                 return []
 
             if self._encoder is not None:
-                self.query_coverage = (
-                    f"content coverage: {len(query_content_terms)}/"
-                    f"{len(query_content_terms)}"
-                )
-                if not eligible_filenames:
+                if not eligible_filenames or (
+                    not query_content_terms and not self._no_gate
+                ):
                     return []
                 query_vector = self._embed_texts([query])[0]
                 if len(query_vector) != self._embedding_dim:
@@ -355,8 +360,6 @@ class SearchEngine:
                 terms, _ = self._resolve_embedding_terms(passage)
                 passage_terms.append(terms)
                 all_terms.extend(terms)
-            _, oov_count = self._resolve_embedding_terms(document.text)
-            self._document_oov_counts[document.filename] = oov_count
             unique_known = sorted(set(all_terms))
             document_passage_terms[document.filename] = passage_terms
             for term in unique_known:

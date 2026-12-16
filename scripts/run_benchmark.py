@@ -53,6 +53,15 @@ class MetricSummary:
     recall_at_3: float
 
 
+@dataclass(frozen=True)
+class BenchmarkEvaluation:
+    """Aggregated metrics and per-question evidence from one benchmark run."""
+
+    summaries: dict[str, MetricSummary]
+    detail_rows: list[dict[str, str | int]]
+    gate_counts: tuple[int, int]
+
+
 class _SearchResult(Protocol):
     """The result fields required by the benchmark evaluator."""
 
@@ -95,29 +104,50 @@ def calculate_metrics(
     questions: Sequence[BenchmarkQuestion],
     engine: _SearchEngine,
     top_k: int = 3,
-) -> dict[str, MetricSummary]:
-    """Calculate overall and per-stratum accuracy, MRR, and recall."""
+    documents: Sequence[Document] = (),
+    strategy: str = "overlap",
+) -> BenchmarkEvaluation:
+    """Calculate benchmark metrics and per-question evidence in one pass."""
     if top_k < 1:
         raise ValueError("top_k must be at least 1")
 
-    scored_questions = [
-        (question, _calculate_question_metrics(question, engine, top_k))
-        for question in questions
-    ]
-    summaries = {
-        _ALL_QUESTIONS_LABEL: _average_metrics(
-            [metrics for _, metrics in scored_questions]
-        )
+    content_vocabulary = {
+        term for document in documents for term in clean(document.text)
     }
-    for stratum in _STRATA:
-        summaries[stratum] = _average_metrics(
-            [
-                metrics
-                for question, metrics in scored_questions
-                if question.stratum == stratum
-            ]
+    scored_questions: list[tuple[BenchmarkQuestion, MetricSummary]] = []
+    detail_rows: list[dict[str, str | int]] = []
+    gate_eligible = 0
+    gate_excluded = 0
+    requested_results = max(3, top_k)
+    for question in questions:
+        results = engine.search(question.query, top_k=requested_results)
+        gate_eligible += engine.last_gate_eligible_count
+        gate_excluded += engine.last_gate_excluded_count
+        relevant = {question.expected_file, *question.also_acceptable}
+        filenames = [result.filename for result in results]
+        top_three = filenames[:3]
+        reciprocal_rank = 0.0
+        for rank, filename in enumerate(filenames, start=1):
+            if filename in relevant:
+                reciprocal_rank = 1.0 / rank
+                break
+        scored_questions.append(
+            (
+                question,
+                MetricSummary(
+                    accuracy_at_1=float(bool(filenames and filenames[0] in relevant)),
+                    accuracy_at_3=float(bool(relevant.intersection(top_three))),
+                    mrr=reciprocal_rank,
+                    recall_at_3=len(relevant.intersection(top_three)) / len(relevant),
+                ),
+            )
         )
-    return summaries
+        detail_rows.append(_detail_row(question, results, content_vocabulary, strategy))
+    return BenchmarkEvaluation(
+        summaries=_summarize_questions(scored_questions),
+        detail_rows=detail_rows,
+        gate_counts=(gate_eligible, gate_excluded),
+    )
 
 
 def render_report(
@@ -206,16 +236,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=3,
         help="minimum number of ranked results to evaluate per question",
     )
-    expansion_group = parser.add_mutually_exclusive_group()
-    expansion_group.add_argument(
+    parser.add_argument(
+        "--no-gate",
+        action="store_true",
+        help="disable the lexical eligibility gate for the embedding path (ablation switch)",
+    )
+    parser.add_argument(
         "--expand-synonyms",
         action="store_true",
         help="expand synonyms for lexical strategies only",
-    )
-    expansion_group.add_argument(
-        "--no-synonyms",
-        action="store_true",
-        help=argparse.SUPPRESS,
     )
     arguments = parser.parse_args(argv)
     if arguments.top_k < 1:
@@ -235,16 +264,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             if arguments.semantic in {"glove", "minilm"}
             else arguments.strategy or "overlap"
         )
-        expand_synonyms = arguments.expand_synonyms and not arguments.no_synonyms
+        expand_synonyms = arguments.expand_synonyms
         encoder = get_encoder() if arguments.semantic == "minilm" else None
         engine = SearchEngine(
             documents,
             strategy=strategy,
             expand_synonyms=expand_synonyms,
             encoder=encoder,
+            no_gate=arguments.no_gate,
         )
-        summaries, detail_rows, gate_counts = _calculate_metrics_and_details(
-            questions, engine, arguments.top_k, documents, strategy
+        evaluation = calculate_metrics(
+            questions,
+            engine,
+            arguments.top_k,
+            documents,
+            strategy,
         )
         question_counts = {
             _ANSWERABLE_LABEL: len(questions),
@@ -267,16 +301,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         configuration = (
             f"expansion={expansion_status} "
-            f"semantic={semantic_backend} strategy={strategy}"
+            f"semantic={semantic_backend} strategy={strategy} "
+            f"gate={'off' if arguments.no_gate else 'on'}"
         )
         gate_summary = (
-            f"Lexical gate: {gate_counts[0]} eligible document-query pairs; "
-            f"{gate_counts[1]} excluded."
+            f"Lexical gate: {evaluation.gate_counts[0]} eligible document-query pairs; "
+            f"{evaluation.gate_counts[1]} excluded."
             if arguments.semantic is not None
             else None
         )
         report = render_report(
-            summaries,
+            evaluation.summaries,
             question_counts,
             configuration,
             question_set_file=question_path.name,
@@ -287,7 +322,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             gate_summary=gate_summary,
         )
         Path("results.md").write_text(report, encoding="utf-8")
-        _write_details(Path("results_detail.csv"), detail_rows)
+        _write_details(Path("results_detail.csv"), evaluation.detail_rows)
     except (ImportError, OSError, TypeError, ValueError) as error:
         parser.error(str(error))
 
@@ -386,68 +421,6 @@ def _resolve_corpus_path(
         f"Corpus directory does not exist: {corpus_path} "
         f"(also checked {relative_to_questions})"
     )
-
-
-def _calculate_question_metrics(
-    question: BenchmarkQuestion, engine: _SearchEngine, top_k: int
-) -> MetricSummary:
-    """Compute the four benchmark metrics for one question."""
-    requested_results = max(3, top_k)
-    results = engine.search(question.query, top_k=requested_results)
-    return _metrics_for_results(question, results)
-
-
-def _metrics_for_results(
-    question: BenchmarkQuestion, results: Sequence[_SearchResult]
-) -> MetricSummary:
-    """Compute the four benchmark metrics from an existing ranked result list."""
-    relevant = {question.expected_file, *question.also_acceptable}
-    filenames = [result.filename for result in results]
-    top_three = filenames[:3]
-    reciprocal_rank = 0.0
-    for rank, filename in enumerate(filenames, start=1):
-        if filename in relevant:
-            reciprocal_rank = 1.0 / rank
-            break
-    return MetricSummary(
-        accuracy_at_1=float(bool(filenames and filenames[0] in relevant)),
-        accuracy_at_3=float(bool(relevant.intersection(top_three))),
-        mrr=reciprocal_rank,
-        recall_at_3=len(relevant.intersection(top_three)) / len(relevant),
-    )
-
-
-def _calculate_metrics_and_details(
-    questions: Sequence[BenchmarkQuestion],
-    engine: _SearchEngine,
-    top_k: int,
-    documents: Sequence[Document],
-    strategy: str,
-) -> tuple[
-    dict[str, MetricSummary],
-    list[dict[str, str | int]],
-    tuple[int, int],
-]:
-    """Evaluate each question once and return aggregate metrics and evidence rows."""
-    if top_k < 1:
-        raise ValueError("top_k must be at least 1")
-
-    content_vocabulary = {
-        term for document in documents for term in clean(document.text)
-    }
-    scored_questions: list[tuple[BenchmarkQuestion, MetricSummary]] = []
-    detail_rows: list[dict[str, str | int]] = []
-    gate_eligible = 0
-    gate_excluded = 0
-    requested_results = max(3, top_k)
-    for question in questions:
-        results = engine.search(question.query, top_k=requested_results)
-        gate_eligible += engine.last_gate_eligible_count
-        gate_excluded += engine.last_gate_excluded_count
-        scored_questions.append((question, _metrics_for_results(question, results)))
-        detail_rows.append(_detail_row(question, results, content_vocabulary, strategy))
-    summaries = _summarize_questions(scored_questions)
-    return summaries, detail_rows, (gate_eligible, gate_excluded)
 
 
 def _summarize_questions(

@@ -112,10 +112,6 @@ def test_embedding_document_with_oov_and_stopword_terms_is_indexed(
     results = engine.search("postgres")
 
     assert [result.filename for result in results] == ["resolvable.txt"]
-    assert engine._document_oov_counts == {
-        "resolvable.txt": 1,
-        "no-vector.txt": 1,
-    }
 
 
 def test_embedding_common_function_words_do_not_raise(
@@ -169,6 +165,19 @@ def test_embedding_excludes_semantically_similar_documents_without_overlap(
         strategy="embedding",
     )
     assert no_eligible_documents.search("alpha") == []
+
+    ungated_results = SearchEngine(
+        [
+            Document("matching.txt", "alpha"),
+            Document("crowding.txt", "alias"),
+        ],
+        strategy="embedding",
+        no_gate=True,
+    ).search("alpha")
+    assert [result.filename for result in ungated_results] == [
+        "crowding.txt",
+        "matching.txt",
+    ]
 
 
 def test_embedding_scores_the_best_passage_not_document_average(
@@ -263,7 +272,7 @@ def test_injected_encoder_caches_documents_and_ranks_semantic_matches() -> None:
     assert [result.filename for result in results] == ["close.txt", "distant.txt"]
     assert results[0].score == 1.0
     assert 0.0 < results[1].score < 1.0
-    assert results[0].coverage == "content coverage: 2/2"
+    assert results[0].coverage == "coverage: n/a (subword tokenizer)"
     assert encoder.calls[-1] == ["vehicle quick"]
 
 

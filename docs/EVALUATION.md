@@ -2,7 +2,7 @@
 
 ## Overlap
 
-### No synonym
+### Synonyms disabled
 
 Configuration: expansion=off semantic=none strategy=overlap
 Question set: test_questions.json
@@ -19,7 +19,7 @@ Run date: 2026-12-16
 | colloquial | 3 | 0.333 | 1.000 | 0.611 | 0.778 |
 | impossible | 0 | 0.000 | 0.000 | 0.000 | 0.000 |
 
-### With synonym
+### Synonyms enabled
 
 Configuration: expansion=on semantic=none strategy=overlap
 Question set: test_questions.json
@@ -39,7 +39,7 @@ Run date: 2026-12-16
 
 ## TF IDF
 
-### No synonym
+### Synonyms disabled
 
 Configuration: expansion=off semantic=none strategy=tfidf
 Question set: test_questions.json
@@ -56,7 +56,7 @@ Run date: 2026-12-16
 | colloquial | 3 | 0.333 | 0.667 | 0.500 | 0.667 |
 | impossible | 0 | 0.000 | 0.000 | 0.000 | 0.000 |
 
-### With Synonym
+### Synonyms enabled
 
 Configuration: expansion=on semantic=none strategy=tfidf
 Question set: test_questions.json
@@ -75,7 +75,7 @@ Run date: 2026-12-16
 
 ## BM25
 
-### No synonym
+### Synonyms disabled
 
 Configuration: expansion=off semantic=none strategy=bm25
 Question set: test_questions.json
@@ -92,7 +92,7 @@ Run date: 2026-12-16
 | colloquial | 3 | 0.667 | 1.000 | 0.833 | 0.889 |
 | impossible | 0 | 0.000 | 0.000 | 0.000 | 0.000 |
 
-### With synonym
+### Synonyms enabled
 
 Configuration: expansion=on semantic=none strategy=bm25
 Question set: test_questions.json
@@ -126,6 +126,24 @@ Lexical gate: 708 eligible document-query pairs; 204 excluded.
 | answerable | 19 | 0.105 | 0.158 | 0.132 | 0.158 |
 | verbatim | 11 | 0.182 | 0.273 | 0.227 | 0.273 |
 | paraphrase | 5 | 0.000 | 0.000 | 0.000 | 0.000 |
+| colloquial | 3 | 0.000 | 0.000 | 0.000 | 0.000 |
+| impossible | 0 | 0.000 | 0.000 | 0.000 | 0.000 |
+
+### 300 dim
+
+Configuration: expansion=ignored semantic=glove-300d strategy=embedding
+Question set: test_questions.json
+Question set SHA-256: fd257a86513a0b5c0885522fd1272e6d89d5606409fa98928709e9c3a7832713
+Strategy: embedding
+Corpus documents: 48
+Run date: 2026-12-16
+Lexical gate: 708 eligible document-query pairs; 204 excluded.
+
+| Stratum | questions | accuracy@1 | accuracy@3 | MRR | recall@3 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| answerable | 19 | 0.316 | 0.421 | 0.360 | 0.377 |
+| verbatim | 11 | 0.455 | 0.636 | 0.530 | 0.591 |
+| paraphrase | 5 | 0.200 | 0.200 | 0.200 | 0.133 |
 | colloquial | 3 | 0.000 | 0.000 | 0.000 | 0.000 |
 | impossible | 0 | 0.000 | 0.000 | 0.000 | 0.000 |
 

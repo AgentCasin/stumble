@@ -18,8 +18,9 @@ def _write_embeddings(path: Path) -> None:
                     "postgres": [127, 0, 0, 0],
                     "databas": [127, 0, 0, 0],
                     "weather": [0, 127, 0, 0],
+                    "alias": [127, 0, 0, 0],
                 },
-                "term_count": 3,
+                "term_count": 4,
             }
         ),
         encoding="utf-8",
@@ -42,6 +43,42 @@ def test_default_cli_output_is_pinned_plain_bm25(
     assert main(["apple", "--path", str(corpus)]) == 0
 
     assert capsys.readouterr().out == " 1.000  note.md\n"
+
+
+def test_show_snippets_selects_best_line_deterministically(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    corpus = _make_corpus(
+        tmp_path,
+        "apple apple is repeated\n"
+        "banana is an alternative\n"
+        "apple banana is the best match\n"
+        "banana apple ties the best match",
+    )
+    arguments = ["apple banana", "--path", str(corpus), "--show-snippets"]
+
+    assert main(arguments) == 0
+    first_output = capsys.readouterr().out
+
+    assert main(arguments) == 0
+    second_output = capsys.readouterr().out
+
+    assert first_output == (" 1.000  note.md\n  > apple banana is the best match\n")
+    assert second_output == first_output
+
+
+def test_show_snippets_truncates_long_lines(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    corpus = _make_corpus(tmp_path, f"apple {'x' * 150}")
+
+    assert main(["apple", "--path", str(corpus), "--show-snippets"]) == 0
+
+    snippet_line = capsys.readouterr().out.splitlines()[1]
+    assert len(snippet_line.removeprefix("  > ")) == 120
+    assert snippet_line.endswith("...")
 
 
 def test_synonyms_file_does_not_expand_by_default_but_flag_enables_it(
@@ -71,6 +108,7 @@ def test_glove_semantic_flag_ranks_by_embeddings(
     corpus.mkdir()
     (corpus / "postgres.md").write_text("postgres database", encoding="utf-8")
     (corpus / "weather.md").write_text("weather", encoding="utf-8")
+    (corpus / "similar.md").write_text("alias", encoding="utf-8")
     _write_embeddings(tmp_path / "data" / "embeddings.json")
 
     assert (
@@ -79,6 +117,62 @@ def test_glove_semantic_flag_ranks_by_embeddings(
 
     output = capsys.readouterr().out
     assert output.startswith(" 1.000  postgres.md\n")
+
+    assert (
+        main(
+            [
+                "postgres database",
+                "--path",
+                str(corpus),
+                "--semantic",
+                "glove",
+                "--no-gate",
+            ]
+        )
+        == 0
+    )
+    assert "similar.md\n" in capsys.readouterr().out
+
+
+def test_no_gate_includes_high_similarity_document_without_query_overlap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    class FakeEncoder:
+        def embed(self, texts: list[str]) -> list[list[float]]:
+            vectors = {
+                "alpha": [1.0, 0.0],
+                "beta": [0.99, 0.1],
+            }
+            return [vectors[text] for text in texts]
+
+    monkeypatch.chdir(tmp_path)
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    (corpus / "alpha.md").write_text("alpha", encoding="utf-8")
+    (corpus / "beta.md").write_text("beta", encoding="utf-8")
+    monkeypatch.setattr("stumble.cli.get_encoder", FakeEncoder)
+
+    assert main(["alpha", "--path", str(corpus), "--semantic", "minilm"]) == 0
+    default_output = capsys.readouterr().out
+
+    assert (
+        main(
+            [
+                "alpha",
+                "--path",
+                str(corpus),
+                "--semantic",
+                "minilm",
+                "--no-gate",
+            ]
+        )
+        == 0
+    )
+    ungated_output = capsys.readouterr().out
+
+    assert default_output == " 1.000  alpha.md\n"
+    assert ungated_output.startswith(" 1.000  alpha.md\n")
+    assert "beta.md\n" in ungated_output
 
 
 def test_semantic_scoring_ignores_synonym_expansion_flag(
@@ -225,6 +319,9 @@ def test_minilm_help_documents_local_setup_and_offline_use(
     assert "~90MB" in help_text
     assert "offline afterward" in help_text
     assert "no query data off-device" in help_text
+    assert (
+        "disable the lexical eligibility gate for the embedding path (ablation switch)"
+    ) in help_text
 
 
 def test_minilm_help_documentation_is_present_in_benchmark(capsys) -> None:
@@ -238,6 +335,9 @@ def test_minilm_help_documentation_is_present_in_benchmark(capsys) -> None:
     assert "~90MB" in help_text
     assert "offline afterward" in help_text
     assert "no query data off-device" in help_text
+    assert (
+        "disable the lexical eligibility gate for the embedding path (ablation switch)"
+    ) in help_text
 
 
 def test_not_implemented_message_is_absent_from_runtime_sources() -> None:

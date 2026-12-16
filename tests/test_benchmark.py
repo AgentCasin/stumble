@@ -22,6 +22,8 @@ class FakeEngine:
     def __init__(self, filenames: list[str]) -> None:
         """Store the ranked filenames."""
         self._filenames = filenames
+        self.last_gate_eligible_count = 0
+        self.last_gate_excluded_count = 0
 
     def search(self, query: str, top_k: int = 3) -> list[Result]:
         """Return the configured filenames in ranking order."""
@@ -56,7 +58,9 @@ def test_all_correct_engine_has_perfect_metrics(tmp_path: Path) -> None:
     """Return exact perfect metrics for a fully correct fake ranking."""
     questions = _load_question(tmp_path)
 
-    summaries = calculate_metrics(questions, FakeEngine(["correct.md", "other.md"]))
+    summaries = calculate_metrics(
+        questions, FakeEngine(["correct.md", "other.md"])
+    ).summaries
 
     assert summaries["All questions"] == MetricSummary(1.0, 1.0, 1.0, 1.0)
     assert summaries["paraphrase"] == MetricSummary(1.0, 1.0, 1.0, 1.0)
@@ -66,7 +70,9 @@ def test_second_ranked_correct_file_has_half_mrr(tmp_path: Path) -> None:
     """Score a second-ranked relevant result with reciprocal rank one half."""
     questions = _load_question(tmp_path)
 
-    summaries = calculate_metrics(questions, FakeEngine(["wrong.md", "correct.md"]))
+    summaries = calculate_metrics(
+        questions, FakeEngine(["wrong.md", "correct.md"])
+    ).summaries
 
     metrics = summaries["All questions"]
     assert metrics.accuracy_at_1 == 0.0
@@ -79,7 +85,7 @@ def test_unretrieved_correct_file_has_zero_mrr(tmp_path: Path) -> None:
     """Return zero MRR when no ranked result is relevant."""
     questions = _load_question(tmp_path)
 
-    summaries = calculate_metrics(questions, FakeEngine(["wrong.md"]))
+    summaries = calculate_metrics(questions, FakeEngine(["wrong.md"])).summaries
 
     assert summaries["All questions"].mrr == 0.0
 
@@ -88,7 +94,7 @@ def test_recall_at_three_counts_distinct_relevant_files(tmp_path: Path) -> None:
     """Average recall@3 across questions with multiple relevant filenames."""
     questions = _load_question(tmp_path, ["acceptable.md"])
 
-    summaries = calculate_metrics(questions, FakeEngine(["acceptable.md"]))
+    summaries = calculate_metrics(questions, FakeEngine(["acceptable.md"])).summaries
 
     metrics = summaries["All questions"]
     assert metrics.accuracy_at_1 == 1.0
@@ -99,7 +105,7 @@ def test_recall_at_three_counts_distinct_relevant_files(tmp_path: Path) -> None:
 def test_report_contains_overall_and_each_stratum(tmp_path: Path) -> None:
     """Render the required metric columns for overall and per-stratum results."""
     questions = _load_question(tmp_path)
-    summaries = calculate_metrics(questions, FakeEngine(["correct.md"]))
+    summaries = calculate_metrics(questions, FakeEngine(["correct.md"])).summaries
 
     report = render_report(summaries)
 
@@ -230,11 +236,11 @@ def test_synonym_expansion_is_opt_in_and_changes_benchmark_ranking(
     with_expansion_report = (tmp_path / "results.md").read_text(encoding="utf-8")
 
     assert (
-        "Configuration: expansion=off semantic=none strategy=overlap"
+        "Configuration: expansion=off semantic=none strategy=overlap gate=on"
         in without_expansion_report
     )
     assert (
-        "Configuration: expansion=on semantic=none strategy=overlap"
+        "Configuration: expansion=on semantic=none strategy=overlap gate=on"
         in with_expansion_report
     )
     assert "| answerable | 1 | 1.000 |" in without_expansion_report
@@ -301,8 +307,8 @@ def test_semantic_benchmark_passthrough_records_configuration(
 
     report = (tmp_path / "results.md").read_text(encoding="utf-8")
     assert (
-        "Configuration: expansion=ignored semantic=glove-300d strategy=embedding"
-        in report
+        "Configuration: expansion=ignored semantic=glove-300d "
+        "strategy=embedding gate=on" in report
     )
     assert "| Stratum | questions | accuracy@1 |" in report
 
@@ -314,7 +320,7 @@ def test_minilm_benchmark_uses_encoder_and_reports_gate_counts(
         def embed(self, texts: list[str]) -> list[list[float]]:
             vectors = {
                 "vehicle fast": [0.98, 0.2],
-                "distant concept": [0.2, 0.98],
+                "distant concept": [0.99, 0.1],
                 "vehicle quick": [1.0, 0.0],
             }
             return [vectors[text] for text in texts]
@@ -363,10 +369,40 @@ def test_minilm_benchmark_uses_encoder_and_reports_gate_counts(
         )
     )
     assert (
-        "Configuration: expansion=ignored semantic=minilm strategy=embedding" in report
+        "Configuration: expansion=ignored semantic=minilm "
+        "strategy=embedding gate=on" in report
     )
     assert "Lexical gate: 1 eligible document-query pairs; 1 excluded." in report
     assert rows[0]["top1_filename"] == "close.md"
+
+    assert (
+        main(
+            [
+                "--corpus",
+                str(corpus_directory),
+                "--questions",
+                str(questions_path),
+                "--semantic",
+                "minilm",
+                "--no-gate",
+            ]
+        )
+        == 0
+    )
+    ungated_report = (tmp_path / "results.md").read_text(encoding="utf-8")
+    ungated_rows = list(
+        csv.DictReader(
+            (tmp_path / "results_detail.csv").read_text(encoding="utf-8").splitlines()
+        )
+    )
+    assert (
+        "Configuration: expansion=ignored semantic=minilm strategy=embedding gate=off"
+        in ungated_report
+    )
+    assert (
+        "Lexical gate: 2 eligible document-query pairs; 0 excluded." in ungated_report
+    )
+    assert ungated_rows[0]["top1_filename"] == "excluded.md"
 
 
 def test_minilm_benchmark_missing_extra_is_reported_without_traceback(
@@ -472,7 +508,9 @@ def test_run_writes_input_metadata_and_deterministic_detail_csv(
     second_details = (tmp_path / "results_detail.csv").read_bytes()
 
     report = first_report.decode("utf-8")
-    assert "Configuration: expansion=off semantic=none strategy=overlap" in report
+    assert (
+        "Configuration: expansion=off semantic=none strategy=overlap gate=on" in report
+    )
     assert "Question set: questions.json" in report
     assert (
         f"Question set SHA-256: {hashlib.sha256(questions_path.read_bytes()).hexdigest()}"

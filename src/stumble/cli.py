@@ -1,7 +1,7 @@
 import argparse
 from collections.abc import Sequence
 
-from .cleaner import load_documents
+from .cleaner import clean, load_documents
 from .engine import SearchEngine
 from .semantic import get_encoder
 
@@ -32,7 +32,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
     )
     parser.add_argument("--top-k", type=int, default=3)
-    parser.add_argument("--show-snippets", action="store_true")
+    parser.add_argument(
+        "--show-snippets",
+        action="store_true",
+        help="show a matching snippet for each result",
+    )
+    parser.add_argument(
+        "--no-gate",
+        action="store_true",
+        help="disable the lexical eligibility gate for the embedding path (ablation switch)",
+    )
     args = parser.parse_args(argv)
     if args.semantic is not None and args.strategy is not None:
         parser.error(
@@ -50,13 +59,34 @@ def main(argv: Sequence[str] | None = None) -> int:
             strategy=strategy,
             expand_synonyms=args.expand_synonyms,
             encoder=encoder,
+            no_gate=args.no_gate,
         )
     except (ImportError, OSError, TypeError, ValueError) as error:
         parser.error(str(error))
 
     results = engine.search(args.query, top_k=args.top_k)
+    documents_by_filename = (
+        {document.filename: document for document in documents}
+        if args.show_snippets
+        else {}
+    )
+    query_terms = set(clean(args.query)) if args.show_snippets else set()
     for r in results:
         print(f"{r.score:6.3f}  {r.filename}")
+        if args.show_snippets:
+            document = documents_by_filename[r.filename]
+            lines = document.text.splitlines()
+            snippet = max(
+                enumerate(lines),
+                key=lambda item: (
+                    len(query_terms.intersection(clean(item[1]))),
+                    -item[0],
+                ),
+                default=(0, ""),
+            )[1]
+            if len(snippet) > 120:
+                snippet = f"{snippet[:117]}..."
+            print(f"  > {snippet}")
     if args.semantic is not None and not results and engine.query_coverage is not None:
         print(engine.query_coverage)
     return 0
