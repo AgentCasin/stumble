@@ -76,6 +76,8 @@ stumble "best route search" --path data/sample
 
 This project uses [Open English Wordnet 2025](https://en-word.net/), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
+This project uses [GloVe 6B](https://downloads.cs.stanford.edu/nlp/data/glove.6B.zip).
+
 ## 📄 License
 
 Distributed under the BSD-3-Clause license. See `LICENSE` for more information.

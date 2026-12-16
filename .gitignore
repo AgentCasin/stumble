@@ -4,6 +4,7 @@ data/*
 results.md
 results_detail.csv
 test_log.csv
+store_schema.json
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
