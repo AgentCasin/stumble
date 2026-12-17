@@ -305,6 +305,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"semantic={semantic_backend} strategy={strategy} "
             f"gate={'off' if arguments.no_gate else 'on'}"
         )
+        if engine.doc_vectors_cache_status is not None:
+            configuration += f" doc vectors: cache {engine.doc_vectors_cache_status}"
         gate_summary = (
             f"Lexical gate: {evaluation.gate_counts[0]} eligible document-query pairs; "
             f"{evaluation.gate_counts[1]} excluded."

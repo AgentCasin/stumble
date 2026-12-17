@@ -47,9 +47,10 @@ filename tie-break) → return top-k. The embedding strategy reads vectors from
 embeddings JSON, synonym JSON, and corpus.
 
 ## Known limitations
-The MiniLM document-vector cache is not populated yet. Irregular forms and accents
-are not handled by the stemmer and tokenizer; search data is selected from the
-working directory rather than the corpus directory.
+MiniLM passage vectors are cached in SQLite by model and corpus fingerprint;
+arbitrary queries still require the local encoder for query embedding. Irregular
+forms and accents are not handled by the stemmer and tokenizer; search data is
+selected from the working directory rather than the corpus directory.
 
 ## Running it
 

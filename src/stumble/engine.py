@@ -117,3 +117,12 @@ class SearchEngine:
 
         lexical_results = self._lexical.search(query, top_k)
         return [Result(filename, score) for filename, score in lexical_results]
+
+    @property
+    def doc_vectors_cache_status(self) -> str | None:
+        """Return whether MiniLM document vectors came from or entered the cache."""
+        return (
+            self._semantic.doc_vectors_cache_status
+            if self._semantic is not None
+            else None
+        )

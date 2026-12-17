@@ -11,11 +11,16 @@ from pathlib import Path
 from typing import Protocol
 
 from stumble.cleaner import clean
-from stumble.corpus import Document
-from stumble.store import load_glove_vectors
+from stumble.corpus import Document, corpus_fingerprint
+from stumble.store import (
+    load_glove_vectors,
+    load_minilm_document_vectors,
+    save_minilm_document_vectors,
+)
 
 _EMBEDDINGS_FORMAT = "embeddings-v1"
 _EMBEDDINGS_SCALE = 127
+_MINILM_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
 
 class Encoder(Protocol):
@@ -26,22 +31,41 @@ class Encoder(Protocol):
         ...
 
 
+class _FastEmbedModel(Protocol):
+    def embed(self, texts: list[str], /) -> Iterable[Iterable[float]]:
+        """Return model vectors for the requested texts."""
+        ...
+
+
+class FastEmbedEncoder:
+    """Load FastEmbed on first use and expose its configured model identity."""
+
+    model_name = _MINILM_MODEL
+
+    def __init__(self) -> None:
+        self._model: _FastEmbedModel | None = None
+
+    def load_model(self) -> _FastEmbedModel:
+        model = self._model
+        if model is None:
+            try:
+                from fastembed import TextEmbedding
+            except ImportError as error:
+                raise ImportError(
+                    "MiniLM backend requires the optional 'semantic' extra — "
+                    "install with 'uv sync --extra semantic'"
+                ) from error
+            model = TextEmbedding(model_name=self.model_name)
+            self._model = model
+        return model
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        model = self.load_model()
+        return [[float(value) for value in vector] for vector in model.embed(texts)]
+
+
 def get_encoder() -> Encoder:
-    """Create the local MiniLM encoder, importing its optional package lazily."""
-    try:
-        from fastembed import TextEmbedding
-    except ImportError as error:
-        raise ImportError(
-            "MiniLM backend requires the optional 'semantic' extra — install with "
-            "'uv sync --extra semantic'"
-        ) from error
-
-    model = TextEmbedding(model_name="sentence-transformers/all-MiniLM-L6-v2")
-
-    class FastEmbedEncoder:
-        def embed(self, texts: list[str]) -> list[list[float]]:
-            return [[float(value) for value in vector] for vector in model.embed(texts)]
-
+    """Create a local MiniLM encoder without loading the model yet."""
     return FastEmbedEncoder()
 
 
@@ -61,6 +85,7 @@ class SemanticSearch:
         self.embedding_dim: int | None = None
         self.query_coverage: str | None = None
         self._document_vectors: dict[str, tuple[tuple[float, ...], ...]] = {}
+        self.doc_vectors_cache_status: str | None = None
 
         if encoder is None:
             if store_path is not None and store_path.is_file():
@@ -71,7 +96,37 @@ class SemanticSearch:
                 )
             self._document_vectors = self._build_document_vectors(documents)
         else:
-            self._document_vectors = self._build_encoded_document_vectors(documents)
+            model_name = getattr(encoder, "model_name", None)
+            cache_enabled = (
+                store_path is not None
+                and store_path.is_file()
+                and model_name == _MINILM_MODEL
+            )
+            cached_vectors = (
+                load_minilm_document_vectors(
+                    store_path,
+                    _MINILM_MODEL,
+                    corpus_fingerprint(documents),
+                    {document.filename for document in documents},
+                )
+                if cache_enabled and store_path is not None
+                else None
+            )
+            if cached_vectors is not None:
+                self._document_vectors, self.embedding_dim = cached_vectors
+                self.doc_vectors_cache_status = "hit"
+            else:
+                self._document_vectors = self._build_encoded_document_vectors(documents)
+                if cache_enabled and self.embedding_dim is not None:
+                    self.doc_vectors_cache_status = "miss"
+                    save_minilm_document_vectors(
+                        store_path,
+                        _MINILM_MODEL,
+                        corpus_fingerprint(documents),
+                        {document.filename for document in documents},
+                        self._document_vectors,
+                        self.embedding_dim,
+                    )
 
     @property
     def document_filenames(self) -> frozenset[str]:

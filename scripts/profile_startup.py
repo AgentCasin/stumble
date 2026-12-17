@@ -17,7 +17,7 @@ if str(PROJECT_ROOT / "src") not in sys.path:
 
 from stumble.corpus import corpus_fingerprint, load_documents
 from stumble.engine import SearchEngine
-from stumble.semantic import SemanticSearch, get_encoder
+from stumble.semantic import FastEmbedEncoder, SemanticSearch, get_encoder
 
 RUNS = 3
 QUERY = "info about how to setup laravel"
@@ -95,11 +95,13 @@ def main() -> int:
         return SemanticSearch._load_embeddings(embeddings_path)
 
     def load_minilm_model() -> object:
-        return get_encoder()
+        return FastEmbedEncoder().load_model()
 
     json_load_seconds = _median_seconds(load_json_embeddings)
     model_load_seconds = _median_seconds(load_minilm_model)
     encoder = get_encoder()
+    if isinstance(encoder, FastEmbedEncoder):
+        encoder.load_model()
     encode_seconds = _median_seconds(lambda model=encoder: model.embed(passages))
     del encoder
     index_build_seconds = _median_seconds(

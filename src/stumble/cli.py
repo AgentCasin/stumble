@@ -65,7 +65,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (ImportError, OSError, TypeError, ValueError) as error:
         parser.error(str(error))
 
-    results = engine.search(args.query, top_k=args.top_k)
+    try:
+        results = engine.search(args.query, top_k=args.top_k)
+    except (ImportError, OSError, TypeError, ValueError) as error:
+        parser.error(str(error))
+    if engine.doc_vectors_cache_status == "hit":
+        print("doc vectors: cache hit")
     documents_by_filename = (
         {document.filename: document for document in documents}
         if args.show_snippets
