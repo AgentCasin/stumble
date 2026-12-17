@@ -41,6 +41,7 @@ def _build_store(tmp_path: Path, corpus_text: str) -> list[Document]:
         synonyms,
         corpus,
         data / "stumble.sqlite",
+        vector_dtype="int8",
     )
     return documents
 

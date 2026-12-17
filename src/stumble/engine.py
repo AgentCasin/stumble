@@ -73,6 +73,7 @@ class SearchEngine:
         )
         self._semantic: SemanticSearch | None = None
         self._embedding_dim: int | None = None
+        self._embedding_dtype: str | None = None
 
         if strategy == _EMBEDDING_STRATEGY:
             self._semantic = SemanticSearch(
@@ -82,6 +83,7 @@ class SearchEngine:
                 store_path=store_path,
             )
             self._embedding_dim = self._semantic.embedding_dim
+            self._embedding_dtype = self._semantic.embedding_dtype
 
     def search(self, query: str, top_k: int = 3) -> list[Result]:
         """Return the highest-ranked results for a query."""

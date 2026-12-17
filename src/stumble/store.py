@@ -50,7 +50,9 @@ def _read_table(
             connection.close()
 
 
-def load_glove_vectors(path: str | Path) -> tuple[dict[str, tuple[float, ...]], int]:
+def load_glove_vectors(
+    path: str | Path,
+) -> tuple[dict[str, tuple[float, ...]], int, str]:
     """Load GloVe vectors from packed int8 or float32 SQLite rows."""
     store_path = Path(path)
     with _read_table(store_path, "glove_vectors") as connection:
@@ -98,7 +100,9 @@ def load_glove_vectors(path: str | Path) -> tuple[dict[str, tuple[float, ...]], 
 
         if expected_dim is None:
             raise _invalid_store(store_path, "glove_vectors table is empty")
-        return vectors, expected_dim
+        if expected_dtype is None:
+            raise _invalid_store(store_path, "glove_vectors table has no dtype")
+        return vectors, expected_dim, expected_dtype
 
 
 def load_synonyms(path: str | Path) -> dict[str, list[str]]:

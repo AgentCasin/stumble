@@ -83,17 +83,23 @@ class SemanticSearch:
         self._encoder = encoder
         self._embeddings: dict[str, tuple[float, ...]] = {}
         self.embedding_dim: int | None = None
+        self.embedding_dtype: str | None = None
         self.query_coverage: str | None = None
         self._document_vectors: dict[str, tuple[tuple[float, ...], ...]] = {}
         self.doc_vectors_cache_status: str | None = None
 
         if encoder is None:
             if store_path is not None and store_path.is_file():
-                self._embeddings, self.embedding_dim = load_glove_vectors(store_path)
+                (
+                    self._embeddings,
+                    self.embedding_dim,
+                    self.embedding_dtype,
+                ) = load_glove_vectors(store_path)
             else:
                 self._embeddings, self.embedding_dim = self._load_embeddings(
                     embeddings_path
                 )
+                self.embedding_dtype = "int8"
             self._document_vectors = self._build_document_vectors(documents)
         else:
             model_name = getattr(encoder, "model_name", None)

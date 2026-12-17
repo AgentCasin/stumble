@@ -164,3 +164,41 @@ Lexical gate: 708 eligible document-query pairs; 204 excluded.
 | paraphrase | 5 | 0.200 | 0.600 | 0.367 | 0.467 |
 | colloquial | 3 | 0.333 | 0.333 | 0.333 | 0.333 |
 | impossible | 0 | 0.000 | 0.000 | 0.000 | 0.000 |
+
+## GloVe Quantization Ablation
+
+Frozen 48-document corpus and answerable question set, run 2026-12-17.
+Question-set SHA-256:
+`fd257a86513a0b5c0885522fd1272e6d89d5606409fa98928709e9c3a7832713`.
+
+Int8 configuration:
+`expansion=ignored semantic=glove-300d strategy=embedding gate=on vector-dtype=int8`
+
+Float32 configuration:
+`expansion=ignored semantic=glove-300d strategy=embedding gate=on vector-dtype=float32`
+
+Both runs used 708 eligible document-query pairs and excluded 204; each used
+the same 29,813 terms and 300 dimensions.
+
+| Encoding | Stratum | questions | accuracy@1 | accuracy@3 | MRR | recall@3 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| int8 | answerable | 19 | 0.316 | 0.421 | 0.360 | 0.377 |
+| int8 | verbatim | 11 | 0.455 | 0.636 | 0.530 | 0.591 |
+| int8 | paraphrase | 5 | 0.200 | 0.200 | 0.200 | 0.133 |
+| int8 | colloquial | 3 | 0.000 | 0.000 | 0.000 | 0.000 |
+| int8 | impossible | 0 | 0.000 | 0.000 | 0.000 | 0.000 |
+| float32 | answerable | 19 | 0.316 | 0.526 | 0.395 | 0.482 |
+| float32 | verbatim | 11 | 0.455 | 0.727 | 0.561 | 0.682 |
+| float32 | paraphrase | 5 | 0.200 | 0.400 | 0.267 | 0.333 |
+| float32 | colloquial | 3 | 0.000 | 0.000 | 0.000 | 0.000 |
+| float32 | impossible | 0 | 0.000 | 0.000 | 0.000 | 0.000 |
+
+| Vector source | load timing | vector BLOB bytes |
+| --- | ---: | ---: |
+| Legacy JSON, task-1 profile | 4.470061 s | n/a |
+| Legacy JSON, three-run median | 4.886940 s | 30,770,801 |
+| SQLite int8, three-run median | 1.652624 s | 8,943,900 |
+| SQLite float32, three-run median | 1.362116 s | 35,775,600 |
+
+Float32 answerable accuracy@3 gained 0.105 (2/19) and MRR gained 0.035;
+accuracy@1 was unchanged.

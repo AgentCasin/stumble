@@ -58,6 +58,7 @@ def test_sqlite_and_legacy_json_rankings_are_identical_with_provenance(
         synonyms,
         corpus,
         database,
+        vector_dtype="int8",
     )
     assert counts == {"vectors": 3, "synonyms": 1, "documents": 2}
 
@@ -100,7 +101,52 @@ def test_sqlite_and_legacy_json_rankings_are_identical_with_provenance(
     assert all(row[5].endswith("Z") for row in rows)
 
 
-def test_float32_store_keeps_raw_glove_values(tmp_path: Path) -> None:
+def test_sqlite_sources_take_priority_over_conflicting_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    embeddings, synonyms, corpus = _write_sources(tmp_path)
+    database = tmp_path / "data" / "stumble.sqlite"
+    build_store(embeddings, synonyms, corpus, database, vector_dtype="int8")
+
+    embeddings.write_text(
+        json.dumps(
+            {
+                "format": "embeddings-v1",
+                "dim": 2,
+                "scale": 127,
+                "terms": {
+                    "alpha": [0, 127],
+                    "beta": [127, 0],
+                    "gamma": [127, 0],
+                },
+                "term_count": 3,
+            }
+        ),
+        encoding="utf-8",
+    )
+    synonyms.write_text(json.dumps({"route": ["wrong"]}), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    documents = [
+        Document("alpha.txt", "alpha beta"),
+        Document("beta.txt", "beta gamma"),
+    ]
+    embedding_results = SearchEngine(
+        documents,
+        strategy="embedding",
+    ).search("alpha")
+    assert embedding_results[0].filename == "alpha.txt"
+
+    synonym_results = SearchEngine(
+        [Document("route.txt", "path")],
+        expand_synonyms=True,
+    ).search("route")
+    assert [result.filename for result in synonym_results] == ["route.txt"]
+
+
+def test_default_store_dtype_is_float32_and_keeps_raw_glove_values(
+    tmp_path: Path,
+) -> None:
     embeddings, synonyms, corpus = _write_sources(tmp_path)
     glove = tmp_path / "raw-glove.txt"
     glove.write_text(
@@ -114,12 +160,12 @@ def test_float32_store_keeps_raw_glove_values(tmp_path: Path) -> None:
         synonyms,
         corpus,
         database,
-        vector_dtype="float32",
         glove_path=glove,
     )
 
-    vectors, dimension = load_glove_vectors(database)
+    vectors, dimension, vector_dtype = load_glove_vectors(database)
     assert dimension == 2
+    assert vector_dtype == "float32"
     assert vectors["alpha"] == (2.5, -1.25)
     with sqlite3.connect(database) as connection:
         assert connection.execute(

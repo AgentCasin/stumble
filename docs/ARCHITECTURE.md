@@ -44,7 +44,8 @@ expand synonyms if enabled → score with the selected strategy → sort (score 
 filename tie-break) → return top-k. The embedding strategy reads vectors from
 `data/stumble.sqlite` when present and otherwise supports legacy
 `data/embeddings.json`. `scripts/build.py` rebuilds the SQLite store from the
-embeddings JSON, synonym JSON, and corpus.
+embeddings JSON, synonym JSON, and corpus. It defaults to float32 vectors after
+the frozen-set ablation; `--vector-dtype int8` selects the compact representation.
 
 ## Known limitations
 MiniLM passage vectors are cached in SQLite by model and corpus fingerprint;

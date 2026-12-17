@@ -305,6 +305,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"semantic={semantic_backend} strategy={strategy} "
             f"gate={'off' if arguments.no_gate else 'on'}"
         )
+        if arguments.semantic == "glove" and engine._embedding_dtype is not None:
+            configuration += f" vector-dtype={engine._embedding_dtype}"
         if engine.doc_vectors_cache_status is not None:
             configuration += f" doc vectors: cache {engine.doc_vectors_cache_status}"
         gate_summary = (

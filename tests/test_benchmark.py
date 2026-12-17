@@ -308,7 +308,7 @@ def test_semantic_benchmark_passthrough_records_configuration(
     report = (tmp_path / "results.md").read_text(encoding="utf-8")
     assert (
         "Configuration: expansion=ignored semantic=glove-300d "
-        "strategy=embedding gate=on" in report
+        "strategy=embedding gate=on vector-dtype=int8" in report
     )
     assert "| Stratum | questions | accuracy@1 |" in report
 

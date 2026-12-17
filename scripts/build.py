@@ -39,7 +39,7 @@ def build_store(
     corpus_path: str | Path = DEFAULT_CORPUS,
     output_path: str | Path = DEFAULT_OUTPUT,
     *,
-    vector_dtype: str = "int8",
+    vector_dtype: str = "float32",
     glove_path: str | Path | None = None,
 ) -> dict[str, int]:
     """Build every generated table and atomically replace the output database."""
@@ -56,17 +56,20 @@ def build_store(
     payload = json.loads(embeddings_file.read_text(encoding="utf-8"))
     int8_vectors = _normalized_int8_vectors(payload["terms"])
     embedding_dim = loaded_embeddings["dim"]
+    float32_source_path: Path | None = None
 
     if vector_dtype == "float32":
-        if glove_path is None:
-            raise ValueError(
-                "--vector-dtype float32 requires --glove with raw GloVe vectors"
-            )
-        vectors = _load_float32_vectors(
-            Path(glove_path),
-            set(int8_vectors),
+        float32_source_path = (
+            Path(glove_path)
+            if glove_path is not None
+            else embeddings_file.parent / "glove.6B" / f"glove.6B.{embedding_dim}d.txt"
+        )
+        source_vectors = _load_float32_vectors(
+            float32_source_path,
+            set(payload["terms"]),
             embedding_dim,
         )
+        vectors = _normalize_float32_vectors(payload["terms"], source_vectors)
     else:
         vectors = int8_vectors
 
@@ -77,8 +80,8 @@ def build_store(
         _source_name(corpus_directory / document.filename) for document in documents
     ]
     embedding_sources = [_source_name(embeddings_file)]
-    if glove_path is not None:
-        embedding_sources.append(_source_name(Path(glove_path)))
+    if float32_source_path is not None:
+        embedding_sources.append(_source_name(float32_source_path))
     synonym_sources = [_source_name(synonyms_file)]
     all_sources = sorted(set(embedding_sources + synonym_sources + corpus_sources))
     built_at = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
@@ -153,9 +156,21 @@ def _normalized_int8_vectors(
     return dict(sorted(vectors.items()))
 
 
+def _normalize_float32_vectors(
+    terms: dict[str, list[int]],
+    source_vectors: dict[str, tuple[float, ...]],
+) -> dict[str, tuple[float, ...]]:
+    vectors: dict[str, tuple[float, ...]] = {}
+    for term in terms:
+        normalized = clean(term)
+        if len(normalized) == 1 and term in source_vectors:
+            vectors[normalized[0]] = source_vectors[term]
+    return dict(sorted(vectors.items()))
+
+
 def _load_float32_vectors(
     glove_path: Path,
-    target_terms: set[str],
+    source_terms: set[str],
     dimension: int,
 ) -> dict[str, tuple[float, ...]]:
     if not glove_path.is_file():
@@ -165,17 +180,23 @@ def _load_float32_vectors(
     try:
         with glove_path.open("r", encoding="utf-8") as glove:
             for line_number, line in enumerate(glove, start=1):
-                fields = line.split()
-                if len(fields) != dimension + 1:
+                fields = line.split(maxsplit=1)
+                if len(fields) != 2:
                     continue
                 normalized = clean(fields[0])
-                if len(normalized) != 1 or normalized[0] not in target_terms:
+                if len(normalized) != 1 or normalized[0] not in source_terms:
                     continue
                 term = normalized[0]
                 if term in vectors:
                     continue
+                values_text = fields[1].split()
+                if len(values_text) != dimension:
+                    raise ValueError(
+                        f"Invalid GloVe dimension for {term!r} at "
+                        f"{glove_path}:{line_number}"
+                    )
                 try:
-                    values = tuple(float(value) for value in fields[1:])
+                    values = tuple(float(value) for value in values_text)
                 except ValueError as error:
                     raise ValueError(
                         f"Invalid GloVe vector for {term!r} at "
@@ -192,7 +213,7 @@ def _load_float32_vectors(
             f"GloVe file is not valid UTF-8: {glove_path}: {error}"
         ) from error
 
-    missing_terms = target_terms.difference(vectors)
+    missing_terms = source_terms.difference(vectors)
     if missing_terms:
         examples = ", ".join(sorted(missing_terms)[:5])
         raise ValueError(
@@ -340,12 +361,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--vector-dtype",
         choices=("int8", "float32"),
-        default="int8",
-        help="SQLite vector representation (default: int8)",
+        default="float32",
+        help="SQLite vector representation (default: float32)",
     )
     parser.add_argument(
         "--glove",
-        help="raw GloVe source required when --vector-dtype=float32",
+        help="raw GloVe source (defaults to the data/glove.6B file matching the dimension)",
     )
     args = parser.parse_args(argv)
     try:
