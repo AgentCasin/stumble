@@ -27,22 +27,29 @@ graph TB
 
 |Component|Owns|Must not|
 |---|---|---|
-|`cli.py`|Arguments, invoking loader and engine, printing results|Contain logic|
-|`cleaner.py` + `decoding.py`|Recursive `.txt`/`.md` loading, portable decoding (BOM → UTF-8 → CP1252 → lossy Latin-1, binary skipping), tokenize → stopwords → stem|Rank documents|
-|`engine.py`|In-memory inverted index (term → file → frequency), synonym expansion, strategy scoring, top-k `Result(filename, score)`|Touch the file system or terminal|
+|`cli.py`|Arguments, invoking loader and engine, printing results|Contain ranking logic|
+|`corpus.py` + `decoding.py`|Recursive `.txt`/`.md` loading, portable decoding (BOM → UTF-8 → CP1252 → lossy Latin-1, binary skipping), stable corpus fingerprint|Rank documents|
+|`cleaner.py`|Tokenize → stopwords → stem|Load files or rank documents|
+|`engine.py`|Validate search setup and coordinate lexical/semantic search; return top-k `Result(filename, score)`|Own scoring algorithms or persistence|
+|`lexical.py`|Inverted index, overlap/BM25/TF-IDF scoring, optional synonym expansion|Load corpus files|
+|`semantic.py`|Optional FastEmbed wrapper and passage-level embedding scoring|Own corpus loading or synonym expansion|
+|`store.py`|Read packed vectors and synonyms from the generated SQLite store|Build or download source data|
+|`scripts/build.py`|Rebuild `data/stumble.sqlite` with vector, synonym, cache, and provenance tables|Search scoring|
 |`scripts/`|Measurement: `run_benchmark.py` (metrics and query evidence → `results.md` and `results_detail.csv`), `export_test_log.py` (behavior checks → `test_log.csv`)|Search scoring|
 
 ## How a search runs
 
-Load and decode files → tokenize, drop stopwords, stem → build index → expand
-synonyms if present → score with the selected strategy → sort (score desc, filename
-tie-break) → return top-k. Bad input never crashes the tool: unreadable encodings
-degrade gracefully, binaries are skipped, empty results stay empty, unknown
-strategies fail with explicit errors.
+Load and decode files → tokenize, drop stopwords, stem → build lexical index →
+expand synonyms if enabled → score with the selected strategy → sort (score desc,
+filename tie-break) → return top-k. The embedding strategy reads vectors from
+`data/stumble.sqlite` when present and otherwise supports legacy
+`data/embeddings.json`. `scripts/build.py` rebuilds the SQLite store from the
+embeddings JSON, synonym JSON, and corpus.
 
 ## Known limitations
-No persistence, no snippets, irregular forms and accents not handled by the stemmer
-and tokenizer, synonyms read from the working directory rather than the corpus.
+The MiniLM document-vector cache is not populated yet. Irregular forms and accents
+are not handled by the stemmer and tokenizer; search data is selected from the
+working directory rather than the corpus directory.
 
 ## Running it
 

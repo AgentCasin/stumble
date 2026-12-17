@@ -33,7 +33,10 @@ class SearchEngine:
         no_gate: bool = False,
     ) -> None:
         embedding_path = Path.cwd() / "data" / "embeddings.json"
-        embedding_available = embedding_path.is_file() or encoder is not None
+        store_path = Path.cwd() / "data" / "stumble.sqlite"
+        embedding_available = (
+            store_path.is_file() or embedding_path.is_file() or encoder is not None
+        )
         available_strategies = _LEXICAL_STRATEGIES | (
             frozenset({_EMBEDDING_STRATEGY}) if embedding_available else frozenset()
         )
@@ -72,7 +75,12 @@ class SearchEngine:
         self._embedding_dim: int | None = None
 
         if strategy == _EMBEDDING_STRATEGY:
-            self._semantic = SemanticSearch(documents, embedding_path, encoder)
+            self._semantic = SemanticSearch(
+                documents,
+                embedding_path,
+                encoder,
+                store_path=store_path,
+            )
             self._embedding_dim = self._semantic.embedding_dim
 
     def search(self, query: str, top_k: int = 3) -> list[Result]:

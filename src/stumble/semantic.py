@@ -12,6 +12,7 @@ from typing import Protocol
 
 from stumble.cleaner import clean
 from stumble.corpus import Document
+from stumble.store import load_glove_vectors
 
 _EMBEDDINGS_FORMAT = "embeddings-v1"
 _EMBEDDINGS_SCALE = 127
@@ -52,6 +53,8 @@ class SemanticSearch:
         documents: tuple[Document, ...],
         embeddings_path: Path,
         encoder: Encoder | None = None,
+        *,
+        store_path: Path | None = None,
     ) -> None:
         self._encoder = encoder
         self._embeddings: dict[str, tuple[float, ...]] = {}
@@ -60,9 +63,12 @@ class SemanticSearch:
         self._document_vectors: dict[str, tuple[tuple[float, ...], ...]] = {}
 
         if encoder is None:
-            self._embeddings, self.embedding_dim = self._load_embeddings(
-                embeddings_path
-            )
+            if store_path is not None and store_path.is_file():
+                self._embeddings, self.embedding_dim = load_glove_vectors(store_path)
+            else:
+                self._embeddings, self.embedding_dim = self._load_embeddings(
+                    embeddings_path
+                )
             self._document_vectors = self._build_document_vectors(documents)
         else:
             self._document_vectors = self._build_encoded_document_vectors(documents)

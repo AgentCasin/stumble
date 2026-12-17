@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import math
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from stumble.cleaner import clean
 from stumble.corpus import Document
+from stumble.store import load_synonyms
 
 LEXICAL_STRATEGIES = frozenset({"overlap", "bm25", "tfidf"})
 _BM25_K1 = 1.5
@@ -27,11 +28,15 @@ class LexicalSearch:
     ) -> None:
         self._strategy = strategy
         self._expand_synonyms_enabled = expand_synonyms
-        self._synonyms = (
-            self._load_synonyms(Path.cwd() / "data" / "synonyms.json")
-            if expand_synonyms
-            else {}
-        )
+        self._synonyms: dict[str, frozenset[str]] = {}
+        if expand_synonyms:
+            store_path = Path.cwd() / "data" / "stumble.sqlite"
+            synonym_path = Path.cwd() / "data" / "synonyms.json"
+            if store_path.is_file():
+                raw_synonyms = load_synonyms(store_path)
+                self._synonyms = self._normalize_synonyms(raw_synonyms, store_path)
+            else:
+                self._synonyms = self._load_synonyms(synonym_path)
         self._index: dict[str, dict[str, int]] = defaultdict(dict)
         self._doc_lengths: dict[str, int] = {}
 
@@ -144,6 +149,13 @@ class LexicalSearch:
         if not isinstance(data, dict):
             raise TypeError(f"Synonyms file must contain a JSON object: {path}")
 
+        return LexicalSearch._normalize_synonyms(data, path)
+
+    @staticmethod
+    def _normalize_synonyms(
+        data: Mapping[str, object],
+        source_path: Path,
+    ) -> dict[str, frozenset[str]]:
         synonyms: dict[str, frozenset[str]] = {}
         for term, values in data.items():
             if (
@@ -152,7 +164,8 @@ class LexicalSearch:
                 or not all(isinstance(value, str) for value in values)
             ):
                 raise ValueError(
-                    f"Synonyms file entries must map strings to string lists: {path}"
+                    "Synonyms file entries must map strings to string lists: "
+                    f"{source_path}"
                 )
 
             normalized_term = clean(term)
