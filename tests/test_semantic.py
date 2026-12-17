@@ -3,7 +3,7 @@ from types import ModuleType
 
 import pytest
 
-from stumble.semantic import get_encoder
+from stumble.semantic import SemanticSearch, get_encoder
 
 
 def test_get_encoder_imports_fastembed_lazily_and_converts_vectors(
@@ -38,3 +38,9 @@ def test_get_encoder_missing_extra_has_install_instructions(
         r"'uv sync --extra semantic'",
     ):
         get_encoder()
+
+
+def test_split_passages_merges_short_fragments_deterministically() -> None:
+    assert SemanticSearch.split_passages("Short.\n\nA second short fragment.") == [
+        "Short.\n\nA second short fragment."
+    ]

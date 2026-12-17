@@ -12,7 +12,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
-from stumble.cleaner import Document, clean, load_documents
+from stumble.cleaner import clean
+from stumble.corpus import Document, load_documents
 from stumble.engine import SearchEngine
 from stumble.semantic import get_encoder
 

@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from stumble.cleaner import Document, load_documents
+from stumble.corpus import Document, load_documents
 from stumble.engine import SearchEngine
 
 _STRATEGIES = ("overlap", "bm25", "tfidf")

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
 import statistics
 import subprocess
@@ -16,9 +15,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
-from stumble.cleaner import Document, load_documents
+from stumble.corpus import corpus_fingerprint, load_documents
 from stumble.engine import SearchEngine
-from stumble.semantic import get_encoder
+from stumble.semantic import SemanticSearch, get_encoder
 
 RUNS = 3
 QUERY = "info about how to setup laravel"
@@ -32,19 +31,6 @@ def _median_seconds(operation: Callable[[], object]) -> float:
         operation()
         durations.append(time.perf_counter() - started)
     return statistics.median(durations)
-
-
-def _corpus_fingerprint(documents: Sequence[Document]) -> str:
-    """Hash sorted document identities and contents without path-dependent bytes."""
-    digest = hashlib.sha256()
-    for document in sorted(documents, key=lambda item: item.filename):
-        filename = document.filename.encode("utf-8")
-        text = document.text.encode("utf-8")
-        digest.update(len(filename).to_bytes(8, "big"))
-        digest.update(filename)
-        digest.update(len(text).to_bytes(8, "big"))
-        digest.update(text)
-    return digest.hexdigest()
 
 
 def _size(path: Path) -> int | None:
@@ -102,11 +88,11 @@ def main() -> int:
     passages = [
         passage
         for document in documents
-        for passage in SearchEngine._split_passages(document.text)
+        for passage in SemanticSearch.split_passages(document.text)
     ]
 
     def load_json_embeddings() -> object:
-        return SearchEngine._load_embeddings(embeddings_path)
+        return SemanticSearch._load_embeddings(embeddings_path)
 
     def load_minilm_model() -> object:
         return get_encoder()
@@ -136,7 +122,7 @@ def main() -> int:
     print(f"Startup profile: median wall time over {RUNS} runs")
     print(f"Configuration: corpus=data/raw_data query={QUERY!r} model_cache=warm")
     print(f"Corpus: {len(documents)} documents; {len(passages)} passages")
-    print(f"Corpus SHA-256: {_corpus_fingerprint(documents)}")
+    print(f"Corpus SHA-256: {corpus_fingerprint(documents)}")
     print("Artifacts:")
     print(f"  data/raw_data: {_format_size(_size(corpus_path))}")
     print(f"  data/embeddings.json: {_format_size(_size(embeddings_path))}")

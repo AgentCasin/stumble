@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from stumble.cleaner import Document
+from stumble.corpus import Document
 from stumble.engine import Result, SearchEngine
 
 

@@ -1,7 +1,8 @@
 import argparse
 from collections.abc import Sequence
 
-from .cleaner import clean, load_documents
+from .cleaner import clean
+from .corpus import load_documents
 from .engine import SearchEngine
 from .semantic import get_encoder
 

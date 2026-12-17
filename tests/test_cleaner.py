@@ -2,7 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from stumble.cleaner import Document, clean, load_documents, stem, tokenize
+from stumble.cleaner import clean, stem, tokenize
+from stumble.corpus import Document, load_documents
 from stumble.engine import SearchEngine
 
 

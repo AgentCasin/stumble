@@ -13,7 +13,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
-from stumble.cleaner import STOPWORDS, clean, load_documents, tokenize
+from stumble.cleaner import STOPWORDS, clean, tokenize
+from stumble.corpus import load_documents
 
 POS_FRAGMENTS = frozenset({"n", "v", "adj", "s", "r"})
 

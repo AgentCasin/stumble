@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from scripts.run_benchmark import load_questions
-from stumble.cleaner import Document, load_documents
+from stumble.corpus import Document, load_documents
 from stumble.engine import SearchEngine
 
 
